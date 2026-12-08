@@ -1,0 +1,18 @@
+`verilator_config
+// Copyright (c) 2026 The MemScheduler authors
+//
+// Lint waivers for generated code, which is never edited by hand.
+// Each rule is waived for the named file only.
+// Given to the simulator and linter next to rtl/filelist.f, which other
+// tools also read.
+
+// The register block keeps each field's storage in one structure that every
+// field's own always_ff writes a member of.
+lint_off -rule MULTIDRIVEN -file "*/csr/generated/msch_regs.sv"
+// Unused by this register map: AxPROT, the address bits below a word, the
+// write data and strobe bits above the widest field, and the error decode
+// (unmapped addresses respond OKAY).
+lint_off -rule UNUSEDSIGNAL -file "*/csr/generated/msch_regs.sv"
+lint_off -rule GENUNNAMED -file "*/csr/generated/msch_regs.sv"
+// Size constants for software and other bus interfaces.
+lint_off -rule UNUSEDPARAM -file "*/csr/generated/msch_regs_pkg.sv"

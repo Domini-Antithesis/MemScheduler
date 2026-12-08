@@ -1,0 +1,51 @@
+# Copyright (c) 2026 The MemScheduler authors
+#
+# F-REG: msch_regulator proved by
+# k-induction in each mode (reads with R credits, D = 3, not a power of two;
+# reads cut-through; writes with B slots), the token-bucket window bound under
+# constant configuration, and msch_wdata_buf's U and A counters; each checked
+# for reachability.
+# Run with `make formal`, never from this folder: SBY would put its work
+# directories here.
+
+[tasks]
+prove_read_credits prove deep reg read_credits
+prove_read_cut prove deep reg read_cut
+prove_write prove deep reg write
+prove_window prove shallow reg window
+prove_wdata prove deep wdata
+cover_read_credits cover reg read_credits
+cover_write cover reg write
+cover_window cover reg window
+cover_wdata cover wdata
+
+[options]
+prove: mode prove
+deep: depth 6
+# The window invariants are inductive in one step; wide accumulators make
+# deeper unrolling slow for no gain.
+shallow: depth 2
+cover: mode cover
+cover: depth 14
+
+[engines]
+smtbmc bitwuzla
+
+[script]
+plugin -i slang
+read_credits: read_slang -D MSCH_ASSERTIONS -G WRITE=0 -G R_BUF_DEPTH=3 -G MAX_OUTSTANDING=2 msch_pkg.sv msch_regulator.sv msch_regulator_formal.sv --top msch_regulator_formal
+read_cut: read_slang -D MSCH_ASSERTIONS -G WRITE=0 -G R_BUF_DEPTH=0 -G MAX_OUTSTANDING=3 msch_pkg.sv msch_regulator.sv msch_regulator_formal.sv --top msch_regulator_formal
+write: read_slang -D MSCH_ASSERTIONS -G WRITE=1 -G R_BUF_DEPTH=0 -G MAX_OUTSTANDING=3 msch_pkg.sv msch_regulator.sv msch_regulator_formal.sv --top msch_regulator_formal
+window: read_slang -D MSCH_ASSERTIONS -G WRITE=0 -G R_BUF_DEPTH=0 -G MAX_OUTSTANDING=2 -G WINDOW=1 msch_pkg.sv msch_regulator.sv msch_regulator_formal.sv --top msch_regulator_formal
+wdata: read_slang -D MSCH_ASSERTIONS msch_pkg.sv msch_fifo.sv msch_wdata_buf.sv msch_wdata_buf_formal.sv --top msch_wdata_buf_formal
+reg: prep -top msch_regulator_formal
+wdata: prep -top msch_wdata_buf_formal
+
+# Paths are relative to the repository root, where tools/formal.sh runs SBY.
+[files]
+rtl/pkg/msch_pkg.sv
+rtl/common/msch_fifo.sv
+rtl/core/msch_regulator.sv
+rtl/core/msch_wdata_buf.sv
+verif/formal/msch_regulator_formal.sv
+verif/formal/msch_wdata_buf_formal.sv

@@ -1,0 +1,35 @@
+# Copyright (c) 2026 The MemScheduler authors
+#
+# F-FIFO: msch_fifo proved by k-induction
+# at depths 1, 3 (not a power of two) and 4, and checked for reachability.
+# Run with `make formal`, never from this folder: SBY would put its work
+# directories here.
+
+[tasks]
+prove_d1 prove
+prove_d3 prove
+prove_d4 prove
+cover_d3 cover
+
+[options]
+prove: mode prove
+prove: depth 8
+cover: mode cover
+cover: depth 12
+
+[engines]
+smtbmc bitwuzla
+
+[script]
+plugin -i slang
+prove_d1: read_slang -D MSCH_ASSERTIONS -G DEPTH=1 msch_pkg.sv msch_fifo.sv msch_fifo_formal.sv --top msch_fifo_formal
+prove_d3: read_slang -D MSCH_ASSERTIONS -G DEPTH=3 msch_pkg.sv msch_fifo.sv msch_fifo_formal.sv --top msch_fifo_formal
+prove_d4: read_slang -D MSCH_ASSERTIONS -G DEPTH=4 msch_pkg.sv msch_fifo.sv msch_fifo_formal.sv --top msch_fifo_formal
+cover_d3: read_slang -D MSCH_ASSERTIONS -G DEPTH=3 msch_pkg.sv msch_fifo.sv msch_fifo_formal.sv --top msch_fifo_formal
+prep -top msch_fifo_formal
+
+# Paths are relative to the repository root, where tools/formal.sh runs SBY.
+[files]
+rtl/pkg/msch_pkg.sv
+rtl/common/msch_fifo.sv
+verif/formal/msch_fifo_formal.sv

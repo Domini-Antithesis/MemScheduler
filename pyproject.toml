@@ -1,0 +1,27 @@
+# Copyright (c) 2026 The MemScheduler authors
+#
+# Tool configuration only: the project is not a Python package. Its Python
+# dependencies are in requirements/.
+
+[tool.ruff]
+target-version = "py312"
+line-length = 100
+
+[tool.ruff.lint]
+# pycodestyle, Pyflakes, import order, bugbear, pyupgrade, simplifications.
+select = ["E", "W", "F", "I", "B", "UP", "SIM"]
+
+[tool.ruff.lint.isort]
+# The register model is imported from sw/python (on pytest's path below).
+known-first-party = ["verif", "memscheduler"]
+
+[tool.pytest.ini_options]
+testpaths = ["verif/tests"]
+pythonpath = [".", "sw/python"]
+cache_dir = ".cache/pytest"
+addopts = "--strict-markers"
+markers = [
+    "req(*ids): requirement IDs the test provides evidence for",
+    "full: only in the Full tier (make test), not in make check",
+    "sweep: one of many seeds of a random test; make coverage leaves these out",
+]

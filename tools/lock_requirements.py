@@ -1,0 +1,162 @@
+#!/usr/bin/env python3
+# Copyright (c) 2026 The MemScheduler authors
+#
+# Locks requirements/dev.in into requirements/dev.txt:
+#   - resolves with pip's own resolver in a throw-away environment, wheels only
+#   - pins every package, direct and indirect, to one exact version
+#   - records the SHA-256 of the wheel pip selected for this platform
+#     (Linux x86-64, CPython 3.12, the project's only supported platform)
+#   - never selects a file uploaded to PyPI less than MIN_AGE_DAYS ago: a
+#     younger release is held back and the next older one is used
+#
+# Run inside WSL from the repository root:  python3 tools/lock_requirements.py
+# Uses only the Python standard library. Network access: pypi.org.
+
+from __future__ import annotations
+
+import datetime as dt
+import importlib.util
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import urllib.request
+import venv
+from pathlib import Path
+from typing import NamedTuple
+
+ROOT = Path(__file__).resolve().parent.parent
+SOURCE = ROOT / "requirements" / "dev.in"
+LOCK = ROOT / "requirements" / "dev.txt"
+WORK = ROOT / ".cache" / "lock"
+MIN_AGE_DAYS = 14
+MAX_ROUNDS = 10  # resolve-and-hold-back rounds before giving up
+USER_AGENT = "memscheduler-lock/1"  # generic: identifies nothing about the user
+
+
+def canonical(name: str) -> str:
+    return re.sub(r"[-_.]+", "-", name).lower()
+
+
+def upload_time(name: str, version: str, filename: str) -> dt.datetime:
+    url = f"https://pypi.org/pypi/{canonical(name)}/{version}/json"
+    request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+    with urllib.request.urlopen(request, timeout=30) as response:
+        data = json.load(response)
+    for entry in data["urls"]:
+        if entry["filename"] == filename:
+            return dt.datetime.fromisoformat(entry["upload_time_iso_8601"].replace("Z", "+00:00"))
+    raise SystemExit(f"lock: {filename} not listed on PyPI for {name} {version}")
+
+
+class Pin(NamedTuple):
+    name: str
+    version: str
+    sha256: str
+    origin: str  # "direct" (named in dev.in) or "dependency"
+    filename: str
+    age_days: int
+
+
+def make_resolver() -> Path:
+    """A throw-away environment whose pip does the resolving."""
+    shutil.rmtree(WORK, ignore_errors=True)
+    WORK.mkdir(parents=True)
+    venv.create(WORK / "venv", with_pip=True)
+    return WORK / "venv" / "bin" / "python"
+
+
+def resolve(python: Path, held_back: list[str]) -> list[dict]:
+    constraints = WORK / "constraints.txt"
+    constraints.write_text("".join(f"{c}\n" for c in held_back), encoding="utf-8")
+    report = WORK / "report.json"
+    env = {
+        **os.environ,
+        "PIP_CACHE_DIR": str(ROOT / ".cache" / "pip"),
+        "PIP_DISABLE_PIP_VERSION_CHECK": "1",
+        "PYTHONNOUSERSITE": "1",
+    }
+    subprocess.run(
+        [
+            str(python),
+            "-m",
+            "pip",
+            "install",
+            "--dry-run",
+            "--ignore-installed",
+            "--only-binary",
+            ":all:",
+            "--quiet",
+            "--report",
+            str(report),
+            "-r",
+            str(SOURCE),
+            "-c",
+            str(constraints),
+        ],
+        check=True,
+        env=env,
+    )
+    return json.loads(report.read_text(encoding="utf-8"))["install"]
+
+
+def pin(item: dict, now: dt.datetime) -> Pin:
+    name = canonical(item["metadata"]["name"])
+    version = item["metadata"]["version"]
+    info = item["download_info"]
+    archive = info["archive_info"]
+    sha256 = archive.get("hashes", {}).get("sha256") or archive["hash"].split("=", 1)[1]
+    filename = info["url"].rsplit("/", 1)[1]
+    age = (now - upload_time(name, version, filename)).days
+    origin = "direct" if item.get("requested") else "dependency"
+    return Pin(name, version, sha256, origin, filename, age)
+
+
+def main() -> int:
+    if sys.platform != "linux":
+        print("lock: run inside WSL (Linux)", file=sys.stderr)
+        return 2
+    if importlib.util.find_spec("ensurepip") is None:
+        print(
+            "lock: Python has no ensurepip: sudo apt install python3.12-venv",
+            file=sys.stderr,
+        )
+        return 2
+    now = dt.datetime.now(dt.UTC)
+    python = make_resolver()
+
+    # Resolve; hold back every release younger than the minimum age by
+    # constraining its package below that version; repeat until none is left.
+    held_back: list[str] = []
+    for _ in range(MAX_ROUNDS):
+        pins = [pin(item, now) for item in resolve(python, held_back)]
+        young = [p for p in pins if p.age_days < MIN_AGE_DAYS]
+        if not young:
+            break
+        for p in young:
+            print(f"lock: holding back {p.name}=={p.version} ({p.age_days} days old)")
+            held_back.append(f"{p.name}<{p.version}")
+    else:
+        print(f"lock: still too new after {MAX_ROUNDS} rounds: {held_back}", file=sys.stderr)
+        return 1
+
+    lines = [
+        "# GENERATED by tools/lock_requirements.py from requirements/dev.in - do not edit.\n",
+        f"# Platform: Linux x86-64, CPython {sys.version_info.major}.{sys.version_info.minor}. "
+        f"Minimum release age: {MIN_AGE_DAYS} days. Locked {now.date().isoformat()} (UTC).\n",
+        f"# Held back as too new: {', '.join(held_back) or 'none'}\n",
+    ]
+    for p in sorted(pins):
+        lines.append(
+            f"{p.name}=={p.version} \\\n    --hash=sha256:{p.sha256}\n"
+            f"    # {p.origin}, {p.age_days} days old: {p.filename}\n"
+        )
+    LOCK.write_text("".join(lines), encoding="utf-8", newline="\n")
+    print(f"lock: wrote {LOCK.relative_to(ROOT)} ({len(pins)} packages)")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

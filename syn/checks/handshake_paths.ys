@@ -1,0 +1,36 @@
+# Copyright (c) 2026 The MemScheduler authors
+#
+# Structural review of NFR-10 on the elaborated netlist: no combinational path
+# from a port's VALID input to its READY output, and none from a READY input
+# to the port's VALID output (AXI A3.3.1). A path is searched through every
+# cell except flip-flops and the write side of memories; select -assert-none
+# makes Yosys stop with an error on the first path found. Memories are only
+# collected: `memory -nomap` would fold a read-address register into the
+# memory, and its read would then look combinational from the next address.
+# The AXI4-Lite control port, whose handshakes come from the generated
+# register block, is checked like the AXI ports.
+# tools/synth.py reads the sources with each configuration's parameters, then
+# runs this script.
+
+proc
+flatten
+opt_clean
+memory_collect
+
+select -assert-none w:s_axi_awvalid %co*:-$dff,$dffe,$sdff,$sdffe,$sdffce,$adff,$adffe,$aldff,$aldffe,$dffsr,$dffsre:-$mem_v2[WR_EN,WR_ADDR,WR_DATA,WR_CLK] w:s_axi_awready %i
+select -assert-none w:s_axi_wvalid %co*:-$dff,$dffe,$sdff,$sdffe,$sdffce,$adff,$adffe,$aldff,$aldffe,$dffsr,$dffsre:-$mem_v2[WR_EN,WR_ADDR,WR_DATA,WR_CLK] w:s_axi_wready %i
+select -assert-none w:s_axi_arvalid %co*:-$dff,$dffe,$sdff,$sdffe,$sdffce,$adff,$adffe,$aldff,$aldffe,$dffsr,$dffsre:-$mem_v2[WR_EN,WR_ADDR,WR_DATA,WR_CLK] w:s_axi_arready %i
+select -assert-none w:s_axi_rready %co*:-$dff,$dffe,$sdff,$sdffe,$sdffce,$adff,$adffe,$aldff,$aldffe,$dffsr,$dffsre:-$mem_v2[WR_EN,WR_ADDR,WR_DATA,WR_CLK] w:s_axi_rvalid %i
+select -assert-none w:s_axi_bready %co*:-$dff,$dffe,$sdff,$sdffe,$sdffce,$adff,$adffe,$aldff,$aldffe,$dffsr,$dffsre:-$mem_v2[WR_EN,WR_ADDR,WR_DATA,WR_CLK] w:s_axi_bvalid %i
+select -assert-none w:m_axi_rvalid %co*:-$dff,$dffe,$sdff,$sdffe,$sdffce,$adff,$adffe,$aldff,$aldffe,$dffsr,$dffsre:-$mem_v2[WR_EN,WR_ADDR,WR_DATA,WR_CLK] w:m_axi_rready %i
+select -assert-none w:m_axi_bvalid %co*:-$dff,$dffe,$sdff,$sdffe,$sdffce,$adff,$adffe,$aldff,$aldffe,$dffsr,$dffsre:-$mem_v2[WR_EN,WR_ADDR,WR_DATA,WR_CLK] w:m_axi_bready %i
+select -assert-none w:m_axi_awready %co*:-$dff,$dffe,$sdff,$sdffe,$sdffce,$adff,$adffe,$aldff,$aldffe,$dffsr,$dffsre:-$mem_v2[WR_EN,WR_ADDR,WR_DATA,WR_CLK] w:m_axi_awvalid %i
+select -assert-none w:m_axi_wready %co*:-$dff,$dffe,$sdff,$sdffe,$sdffce,$adff,$adffe,$aldff,$aldffe,$dffsr,$dffsre:-$mem_v2[WR_EN,WR_ADDR,WR_DATA,WR_CLK] w:m_axi_wvalid %i
+select -assert-none w:m_axi_arready %co*:-$dff,$dffe,$sdff,$sdffe,$sdffce,$adff,$adffe,$aldff,$aldffe,$dffsr,$dffsre:-$mem_v2[WR_EN,WR_ADDR,WR_DATA,WR_CLK] w:m_axi_arvalid %i
+
+# Control port (AXI4-Lite).
+select -assert-none w:s_axil_awvalid %co*:-$dff,$dffe,$sdff,$sdffe,$sdffce,$adff,$adffe,$aldff,$aldffe,$dffsr,$dffsre:-$mem_v2[WR_EN,WR_ADDR,WR_DATA,WR_CLK] w:s_axil_awready %i
+select -assert-none w:s_axil_wvalid %co*:-$dff,$dffe,$sdff,$sdffe,$sdffce,$adff,$adffe,$aldff,$aldffe,$dffsr,$dffsre:-$mem_v2[WR_EN,WR_ADDR,WR_DATA,WR_CLK] w:s_axil_wready %i
+select -assert-none w:s_axil_arvalid %co*:-$dff,$dffe,$sdff,$sdffe,$sdffce,$adff,$adffe,$aldff,$aldffe,$dffsr,$dffsre:-$mem_v2[WR_EN,WR_ADDR,WR_DATA,WR_CLK] w:s_axil_arready %i
+select -assert-none w:s_axil_rready %co*:-$dff,$dffe,$sdff,$sdffe,$sdffce,$adff,$adffe,$aldff,$aldffe,$dffsr,$dffsre:-$mem_v2[WR_EN,WR_ADDR,WR_DATA,WR_CLK] w:s_axil_rvalid %i
+select -assert-none w:s_axil_bready %co*:-$dff,$dffe,$sdff,$sdffe,$sdffce,$adff,$adffe,$aldff,$aldffe,$dffsr,$dffsre:-$mem_v2[WR_EN,WR_ADDR,WR_DATA,WR_CLK] w:s_axil_bvalid %i

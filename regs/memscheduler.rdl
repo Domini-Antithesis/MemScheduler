@@ -1,0 +1,298 @@
+// Copyright (c) 2026 The MemScheduler authors
+//
+// MemScheduler control registers: the single source of truth.
+// tools/regs.py generates from this file the register block
+// (rtl/csr/generated/), the C header (sw/c/) and the Python register model
+// (sw/python/memscheduler/).
+//
+// Conventions:
+//   - Every register is 32 bits and word-aligned; WSTRB byte lanes apply.
+//   - Field names avoid SystemVerilog keywords: the generated block uses
+//     them as structure members.
+//   - Read-only fields driven by the design (sw=r, hw=w) hold no storage in
+//     the generated block. The glue (rtl/csr/msch_csr.sv) drives them.
+//   - The address map is the same for every configuration: 16 manager
+//     windows exist, and the glue makes windows of absent managers read zero
+//     and ignore writes.
+
+addrmap memscheduler {
+    name = "MemScheduler control registers";
+    desc = "AXI4 N:1 memory traffic scheduler and regulator.";
+
+    default regwidth = 32;
+    default accesswidth = 32;
+
+    // --- Field and register types -----------------------------------------
+
+    // A value driven by the design, read by software.
+    field status_f { sw = r; hw = w; };
+
+    // Configuration written by software, read by the design.
+    field config_f { sw = rw; hw = r; };
+
+    // Configuration in a manager's window. A software write also needs the
+    // field's write enable (swwe), which the glue ties to i < NUM_MANAGERS:
+    // the storage of an absent manager's window can then never change from
+    // reset, and synthesis removes it.
+    field mgr_config_f { sw = rw; hw = r; swwe = true; };
+
+    // One 32-bit half of a telemetry snapshot.
+    reg counter_word_r {
+        status_f value[31:0];
+        value->desc = "Snapshot value; reads zero when telemetry is absent.";
+    };
+
+    // --- Global registers -----------------------------------------
+
+    reg {
+        desc = "Identification constant, \"MSCH\".";
+        field { sw = r; hw = na; } value[31:0] = 0x4D534348;
+    } id @ 0x000;
+
+    reg {
+        desc = "IP version: major, minor and patch.";
+        field { sw = r; hw = na; desc = "Patch version."; } patch[15:0] = 0;
+        field { sw = r; hw = na; desc = "Minor version."; } minor[23:16] = 4;
+        field { sw = r; hw = na; desc = "Major version."; } major[31:24] = 0;
+    } version @ 0x004;
+
+    reg {
+        desc = "Hardware configuration, part 0.";
+        status_f num_managers[4:0];
+        num_managers->desc = "NUM_MANAGERS.";
+        status_f s_id_width[11:8];
+        s_id_width->desc = "S_ID_WIDTH.";
+        status_f data_bytes_log2[14:12];
+        data_bytes_log2->desc = "log2(DATA_WIDTH / 8).";
+        status_f addr_width[23:16];
+        addr_width->desc = "ADDR_WIDTH.";
+        status_f telemetry[24:24];
+        telemetry->desc = "1 if telemetry is present (TELEMETRY_EN).";
+        status_f counter_width[31:25];
+        counter_width->desc = "COUNTER_WIDTH; 0 if telemetry is absent.";
+    } hw_cfg0 @ 0x008;
+
+    reg {
+        desc = "Hardware configuration, part 1.";
+        status_f ar_queue_depth_log2[3:0];
+        ar_queue_depth_log2->desc = "log2(AR_QUEUE_DEPTH).";
+        status_f aw_queue_depth_log2[7:4];
+        aw_queue_depth_log2->desc = "log2(AW_QUEUE_DEPTH).";
+        status_f w_fifo_depth_log2[11:8];
+        w_fifo_depth_log2->desc = "log2(W_FIFO_DEPTH).";
+        status_f r_buf_depth_log2[15:12];
+        r_buf_depth_log2->desc = "log2(R_BUF_DEPTH); 0 means no read-data buffer (cut-through).";
+        status_f max_rd_outstanding[23:16];
+        max_rd_outstanding->desc = "MAX_RD_OUTSTANDING.";
+        status_f max_wr_outstanding[31:24];
+        max_wr_outstanding->desc = "MAX_WR_OUTSTANDING.";
+    } hw_cfg1 @ 0x00C;
+
+    reg {
+        desc = "Source revision the IP was built from (SOURCE_REV).";
+        status_f value[31:0];
+    } source_rev @ 0x010;
+
+    reg {
+        desc = "Global control.";
+        config_f enable[0:0] = 1;
+        enable->desc = "Global admission enable. 0 back-pressures new requests; queued work drains.";
+        config_f rd_cost[5:4] = 1;
+        rd_cost->desc = "Read cost unit: 0 request, 1 beat, 2 byte, 3 behaves as beat.";
+        config_f wr_cost[7:6] = 1;
+        wr_cost->desc = "Write cost unit, encoded as rd_cost.";
+    } ctrl @ 0x020;
+
+    reg {
+        desc = "Global status.";
+        status_f idle[0:0];
+        idle->desc = "Every queue, FIFO and buffer is empty and nothing is outstanding.";
+        status_f irq[1:1];
+        irq->desc = "Current value of the irq output.";
+    } status @ 0x024;
+
+    reg {
+        desc = "Telemetry commands. Bits pulse for one cycle and read zero.";
+        field { sw = w; hw = r; singlepulse; } snapshot[0:0] = 0;
+        snapshot->desc = "Copy every live counter into its snapshot register.";
+        field { sw = w; hw = r; singlepulse; } clear[1:1] = 0;
+        clear->desc = "Zero every live counter. With snapshot, the snapshot takes the values before the clear.";
+    } cmd @ 0x028;
+
+    reg {
+        desc = "Token-bucket refill period.";
+        config_f period[15:0] = 1000;
+        period->desc = "Cycles between refills, shared by every bucket. 0 behaves as 1.";
+    } reg_period @ 0x02C;
+
+    // Error flags: sticky, set by the design, cleared by writing 1. The
+    // design has precedence, so an error in the cycle of a clear is kept.
+    field err_flag_f { sw = rw; hw = r; onwrite = woclr; hwset; precedence = hw; };
+    field irq_en_f   { sw = rw; hw = r; };
+
+    reg {
+        desc = "Errors seen since last cleared. Write 1 to clear a bit.";
+        err_flag_f r_id_invalid[0:0] = 0;
+        r_id_invalid->desc = "Downstream R with a manager prefix not below NUM_MANAGERS.";
+        err_flag_f r_unexpected[1:1] = 0;
+        r_unexpected->desc = "Downstream R for a manager with no outstanding read.";
+        err_flag_f b_id_invalid[2:2] = 0;
+        b_id_invalid->desc = "Downstream B with a manager prefix not below NUM_MANAGERS.";
+        err_flag_f b_unexpected[3:3] = 0;
+        b_unexpected->desc = "Downstream B for a manager with no outstanding write.";
+        err_flag_f wlast_mismatch[4:4] = 0;
+        wlast_mismatch->desc = "An upstream WLAST disagreed with its AW length.";
+    } err_status @ 0x030;
+
+    reg {
+        desc = "The first error seen while err_status was zero.";
+        status_f err_type[2:0];
+        err_type->desc = "Bit index of the error in err_status.";
+        status_f mgr[11:8];
+        mgr->desc = "Manager: the ID prefix for R and B errors, the port for WLAST_MISMATCH.";
+        status_f dn_id[27:16];
+        dn_id->desc = "Downstream ID of an R or B error; 0 for WLAST_MISMATCH.";
+        status_f valid[31:31];
+        valid->desc = "1 while the fields above hold an error.";
+    } err_info @ 0x034;
+
+    reg {
+        desc = "Interrupt enables, bit for bit with err_status.";
+        irq_en_f r_id_invalid[0:0] = 0;
+        irq_en_f r_unexpected[1:1] = 0;
+        irq_en_f b_id_invalid[2:2] = 0;
+        irq_en_f b_unexpected[3:3] = 0;
+        irq_en_f wlast_mismatch[4:4] = 0;
+    } irq_en @ 0x038;
+
+    counter_word_r cycles_lo @ 0x040;
+    counter_word_r cycles_hi @ 0x044;
+    counter_word_r w_hol_stall_lo @ 0x048;
+    counter_word_r w_hol_stall_hi @ 0x04C;
+    cycles_lo->desc = "Cycle counter, low word.";
+    cycles_hi->desc = "Cycle counter, high word.";
+    w_hol_stall_lo->desc = "Write head-of-line stall cycles, low word.";
+    w_hol_stall_hi->desc = "Write head-of-line stall cycles, high word.";
+
+    // --- Manager windows --------------------------------------
+
+    regfile mgr_rf {
+        desc = "Window of manager i, at 0x100 + i * 0x100.";
+
+        reg {
+            desc = "Manager control.";
+            mgr_config_f enable[0:0] = 1;
+            enable->desc = "Admission enable. 0 back-pressures new requests; queued and outstanding work completes.";
+            mgr_config_f prio[5:4] = 0;
+            prio->desc = "Priority level, 3 highest.";
+            mgr_config_f rd_tb_en[8:8] = 0;
+            rd_tb_en->desc = "Read token bucket enable. Enabling starts with a full bucket.";
+            mgr_config_f wr_tb_en[9:9] = 0;
+            wr_tb_en->desc = "Write token bucket enable. Enabling starts with a full bucket.";
+            mgr_config_f wgate_en[12:12] = 1;
+            wgate_en->desc = "Write-data gating: an AW commits only once its data is buffered.";
+            mgr_config_f qos_ovr_en[16:16] = 0;
+            qos_ovr_en->desc = "Replace AxQOS of this manager's requests with qos_ovr_value.";
+            mgr_config_f qos_ovr_value[23:20] = 0;
+            qos_ovr_value->desc = "AxQOS value used when qos_ovr_en is set.";
+        } mgr_ctrl @ 0x00;
+
+        reg {
+            desc = "Arbitration stride.";
+            mgr_config_f stride[7:0] = 16;
+            stride->desc = "Share is proportional to 1/stride. 0 behaves as 1.";
+        } mgr_stride @ 0x04;
+
+        reg {
+            desc = "Outstanding caps. Values above the hardware maximum behave as the maximum; 0 blocks issue.";
+            mgr_config_f rd_limit[7:0] = 255;
+            rd_limit->desc = "Read outstanding cap.";
+            mgr_config_f wr_limit[15:8] = 255;
+            wr_limit->desc = "Write outstanding cap.";
+        } mgr_limit @ 0x08;
+
+        reg tb_rate_r {
+            desc = "Token-bucket refill.";
+            mgr_config_f rate[15:0] = 0;
+            rate->desc = "Bytes added per refill period.";
+        };
+        reg tb_cap_r {
+            desc = "Token-bucket capacity.";
+            mgr_config_f cap[23:0] = 0;
+            cap->desc = "Capacity in bytes.";
+        };
+        tb_rate_r rd_tb_rate @ 0x10;
+        tb_cap_r  rd_tb_cap  @ 0x14;
+        tb_rate_r wr_tb_rate @ 0x18;
+        tb_cap_r  wr_tb_cap  @ 0x1C;
+
+        reg {
+            desc = "Live queue levels.";
+            status_f ar_level[4:0];
+            ar_level->desc = "Read-address queue occupancy.";
+            status_f aw_level[12:8];
+            aw_level->desc = "Write-address queue occupancy.";
+            status_f w_level[24:16];
+            w_level->desc = "Write-data FIFO occupancy, in beats.";
+        } mgr_status0 @ 0x20;
+
+        reg {
+            desc = "Live outstanding counts and idle.";
+            status_f rd_outstanding[7:0];
+            rd_outstanding->desc = "Reads committed and not yet complete downstream.";
+            status_f wr_outstanding[15:8];
+            wr_outstanding->desc = "Writes committed and not yet complete downstream.";
+            status_f idle[31:31];
+            idle->desc = "Nothing queued, buffered or outstanding for this manager.";
+        } mgr_status1 @ 0x24;
+
+        reg tb_level_r {
+            desc = "Live token-bucket level.";
+            status_f value[31:0];
+            value->desc = "Signed level in bytes, sign-extended.";
+        };
+        tb_level_r rd_tb_level @ 0x28;
+        tb_level_r wr_tb_level @ 0x2C;
+
+        // Telemetry snapshots: read block from 0x40, write block from 0xA0.
+        counter_word_r rd_reqs_lo         @ 0x40;
+        counter_word_r rd_reqs_hi         @ 0x44;
+        counter_word_r rd_bytes_lo        @ 0x48;
+        counter_word_r rd_bytes_hi        @ 0x4C;
+        counter_word_r rd_occ_acc_lo      @ 0x50;
+        counter_word_r rd_occ_acc_hi      @ 0x54;
+        counter_word_r rd_queue_acc_lo    @ 0x58;
+        counter_word_r rd_queue_acc_hi    @ 0x5C;
+        counter_word_r rd_stall_down_lo   @ 0x60;
+        counter_word_r rd_stall_down_hi   @ 0x64;
+        counter_word_r rd_stall_limit_lo  @ 0x68;
+        counter_word_r rd_stall_limit_hi  @ 0x6C;
+        counter_word_r rd_stall_budget_lo @ 0x70;
+        counter_word_r rd_stall_budget_hi @ 0x74;
+        counter_word_r rd_stall_arb_lo    @ 0x78;
+        counter_word_r rd_stall_arb_hi    @ 0x7C;
+        counter_word_r rd_head_wait_max   @ 0x80;
+
+        counter_word_r wr_reqs_lo         @ 0xA0;
+        counter_word_r wr_reqs_hi         @ 0xA4;
+        counter_word_r wr_bytes_lo        @ 0xA8;
+        counter_word_r wr_bytes_hi        @ 0xAC;
+        counter_word_r wr_occ_acc_lo      @ 0xB0;
+        counter_word_r wr_occ_acc_hi      @ 0xB4;
+        counter_word_r wr_queue_acc_lo    @ 0xB8;
+        counter_word_r wr_queue_acc_hi    @ 0xBC;
+        counter_word_r wr_stall_down_lo   @ 0xC0;
+        counter_word_r wr_stall_down_hi   @ 0xC4;
+        counter_word_r wr_stall_limit_lo  @ 0xC8;
+        counter_word_r wr_stall_limit_hi  @ 0xCC;
+        counter_word_r wr_stall_budget_lo @ 0xD0;
+        counter_word_r wr_stall_budget_hi @ 0xD4;
+        counter_word_r wr_stall_arb_lo    @ 0xD8;
+        counter_word_r wr_stall_arb_hi    @ 0xDC;
+        counter_word_r wr_stall_wdata_lo  @ 0xE0;
+        counter_word_r wr_stall_wdata_hi  @ 0xE4;
+        counter_word_r wr_head_wait_max   @ 0xE8;
+    };
+
+    mgr_rf mgr[16] @ 0x100 += 0x100;
+};

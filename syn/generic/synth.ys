@@ -1,0 +1,16 @@
+# Copyright (c) 2026 The MemScheduler authors
+#
+# Technology-independent synthesis, for comparing logic size across
+# configurations. Memories stay memory cells and are counted in
+# bits, so that buffer depth does not swamp the logic count. tools/synth.py
+# reads the sources with the configuration's parameters, then runs this
+# script in the configuration's build directory.
+
+synth -flatten -top memscheduler -run :fine
+opt -fast -full
+techmap
+opt -fast
+abc
+opt -fast
+tee -q -o generic_stat.json stat -json
+write_json generic_netlist.json

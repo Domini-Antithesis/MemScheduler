@@ -1,0 +1,8 @@
+# Copyright (c) 2026 The MemScheduler authors
+#
+# ECP5 synthesis for the PPA report. tools/synth.py reads the
+# sources with the configuration's parameters, then runs this script in the
+# configuration's build directory.
+
+synth_ecp5 -top memscheduler -json memscheduler.json
+tee -q -o ecp5_stat.json stat -json

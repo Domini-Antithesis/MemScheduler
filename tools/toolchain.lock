@@ -1,0 +1,9 @@
+# Copyright (c) 2026 The MemScheduler authors
+#
+# The OSS CAD Suite release used by every flow.
+# The SHA-256 is the digest GitHub publishes for this release asset.
+# Changing any line is a deliberate upgrade: run `make test`,
+# and say why in the commit message.
+OSS_CAD_SUITE_DATE=2026-11-24
+OSS_CAD_SUITE_URL=https://github.com/YosysHQ/oss-cad-suite-build/releases/download/2026-11-24/oss-cad-suite-linux-x64-20261124.tgz
+OSS_CAD_SUITE_SHA256=b19b923934ff1625c8d8057d1f652e37f4272bcb6a5e391df5b090d06ff51efb

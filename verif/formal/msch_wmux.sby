@@ -1,0 +1,35 @@
+# Copyright (c) 2026 The MemScheduler authors
+#
+# F-WMUX: msch_wmux proved by k-induction
+# for 3 managers (not a power of two) with 2 writes outstanding each, and for
+# 2 managers with 1, and checked for reachability.
+# Run with `make formal`, never from this folder: SBY would put its work
+# directories here.
+
+[tasks]
+prove_n3 prove
+prove_n2 prove
+cover_n3 cover
+
+[options]
+prove: mode prove
+prove: depth 10
+cover: mode cover
+cover: depth 16
+
+[engines]
+smtbmc bitwuzla
+
+[script]
+plugin -i slang
+prove_n3: read_slang -D MSCH_ASSERTIONS -G N=3 -G MAX_WR_OUTSTANDING=2 msch_pkg.sv msch_fifo.sv msch_wmux.sv msch_wmux_formal.sv --top msch_wmux_formal
+prove_n2: read_slang -D MSCH_ASSERTIONS -G N=2 -G MAX_WR_OUTSTANDING=1 msch_pkg.sv msch_fifo.sv msch_wmux.sv msch_wmux_formal.sv --top msch_wmux_formal
+cover_n3: read_slang -D MSCH_ASSERTIONS -G N=3 -G MAX_WR_OUTSTANDING=2 msch_pkg.sv msch_fifo.sv msch_wmux.sv msch_wmux_formal.sv --top msch_wmux_formal
+prep -top msch_wmux_formal
+
+# Paths are relative to the repository root, where tools/formal.sh runs SBY.
+[files]
+rtl/pkg/msch_pkg.sv
+rtl/common/msch_fifo.sv
+rtl/core/msch_wmux.sv
+verif/formal/msch_wmux_formal.sv

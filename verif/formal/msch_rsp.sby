@@ -1,0 +1,56 @@
+# Copyright (c) 2026 The MemScheduler authors
+#
+# F-RSP. Routing properties (RSP-1, RSP-4,
+# RSP-5): msch_rresp in buffered and cut-through mode, and msch_bresp, proved
+# by k-induction for 3 managers (so prefix 3 is invalid). RSP-2 and RSP-3:
+# msch_rresp and msch_bresp with a regulator per manager, as in msch_core.
+# Every task is also checked for reachability.
+# Run with `make formal`, never from this folder: SBY would put its work
+# directories here.
+
+[tasks]
+prove_rresp_buffered prove rresp
+prove_rresp_cut prove rresp
+prove_bresp prove bresp
+prove_rsp2 prove rsp2
+prove_rsp3 prove rsp3
+cover_rresp_buffered cover rresp
+cover_rresp_cut cover rresp
+cover_bresp cover bresp
+cover_rsp2 cover rsp2
+cover_rsp3 cover rsp3
+
+[options]
+prove: mode prove
+prove: depth 8
+cover: mode cover
+cover: depth 12
+
+[engines]
+smtbmc bitwuzla
+
+[script]
+plugin -i slang
+prove_rresp_buffered: read_slang -D MSCH_ASSERTIONS -G R_BUF_DEPTH=2 msch_pkg.sv msch_fifo.sv msch_rresp.sv msch_rresp_formal.sv --top msch_rresp_formal
+cover_rresp_buffered: read_slang -D MSCH_ASSERTIONS -G R_BUF_DEPTH=2 msch_pkg.sv msch_fifo.sv msch_rresp.sv msch_rresp_formal.sv --top msch_rresp_formal
+prove_rresp_cut: read_slang -D MSCH_ASSERTIONS -G R_BUF_DEPTH=0 msch_pkg.sv msch_fifo.sv msch_rresp.sv msch_rresp_formal.sv --top msch_rresp_formal
+cover_rresp_cut: read_slang -D MSCH_ASSERTIONS -G R_BUF_DEPTH=0 msch_pkg.sv msch_fifo.sv msch_rresp.sv msch_rresp_formal.sv --top msch_rresp_formal
+bresp: read_slang -D MSCH_ASSERTIONS msch_pkg.sv msch_fifo.sv msch_bresp.sv msch_bresp_formal.sv --top msch_bresp_formal
+rsp2: read_slang -D MSCH_ASSERTIONS msch_pkg.sv msch_fifo.sv msch_regulator.sv msch_rresp.sv msch_rsp2_formal.sv --top msch_rsp2_formal
+rsp3: read_slang -D MSCH_ASSERTIONS msch_pkg.sv msch_fifo.sv msch_regulator.sv msch_bresp.sv msch_rsp3_formal.sv --top msch_rsp3_formal
+rresp: prep -top msch_rresp_formal
+bresp: prep -top msch_bresp_formal
+rsp2: prep -top msch_rsp2_formal
+rsp3: prep -top msch_rsp3_formal
+
+# Paths are relative to the repository root, where tools/formal.sh runs SBY.
+[files]
+rtl/pkg/msch_pkg.sv
+rtl/common/msch_fifo.sv
+rtl/core/msch_rresp.sv
+rtl/core/msch_bresp.sv
+rtl/core/msch_regulator.sv
+verif/formal/msch_rresp_formal.sv
+verif/formal/msch_bresp_formal.sv
+verif/formal/msch_rsp2_formal.sv
+verif/formal/msch_rsp3_formal.sv

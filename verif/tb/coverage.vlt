@@ -1,0 +1,7 @@
+`verilator_config
+// Copyright (c) 2026 The MemScheduler authors
+//
+// Line and toggle coverage (make coverage) measures the RTL only:
+// the bench, its checkers and models are not the design under test.
+
+coverage_off -file "*/verif/*"
