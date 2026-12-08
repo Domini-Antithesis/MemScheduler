@@ -30,8 +30,7 @@ The design comes with a complete verification environment: cocotb testbenches on
 16. [Engineering practices](#16-engineering-practices)
 17. [Dependencies and third-party tools](#17-dependencies-and-third-party-tools)
 18. [Known limitations](#18-known-limitations)
-19. [Roadmap](#19-roadmap)
-20. [Copyright](#20-copyright)
+19. [Copyright](#19-copyright)
 
 ---
 
@@ -724,7 +723,7 @@ Out-of-context synthesis for the Lattice **LFE5U-85F**, speed grade 8 (CABGA381)
 
 - These figures were measured without the telemetry block, which adds counters and snapshot registers when `TELEMETRY_EN = 1`.
 - The critical path runs from an ingress queue's read index, through selection, to the write-order FIFO.
-- The design targets 125 MHz for the default configuration on this device; see the [Roadmap](#19-roadmap).
+- The design target for the default configuration on this device is 125 MHz.
 - Neither configuration has a combinational path from a VALID input to its own READY output, and Yosys reports no warnings.
 - The flow also synthesises a technology-independent netlist.
 
@@ -799,25 +798,7 @@ Further transitive Python packages are listed, with versions and hashes, in `req
 
 ---
 
-## 19. Roadmap
-
-Planned and under development:
-
-- **Timing closure at 125 MHz** on the ECP5 for the default configuration. The plan is a registered pre-selection stage inside the arbiter, which keeps external behaviour the same except for one cycle of latency, together with a shorter path from the queue heads to the write-order FIFO.
-- **Area reduction** to within the default configuration's budget, starting with the arbiters' ranking logic.
-- **Telemetry cost characterisation**: area of every configuration with and without telemetry.
-- **Whole-design formal checking**: a bounded proof of the complete top level against the protocol checkers on every port, in addition to the block-level proofs.
-- **Coverage closure**: complete functional coverage on every named configuration, and line coverage of the hand-written RTL of at least 95 % with every unreached line reviewed.
-- **Multi-configuration regression sign-off**: the full tier on every configuration and seed, with a verification report generated from the results.
-- **Performance characterisation**: scripted workloads (mixed latency-critical and bulk traffic, bandwidth caps, isolation scenarios) with latency distributions and bandwidth shares, reported per configuration.
-- **Faster regression**: shorter model builds and better parallelism.
-- **Hardware validation** on an ECP5 FPGA board, with a demonstration design and software.
-- **Integration guide**: worked examples of connecting MemScheduler to common memory controllers, with vendor IP packaging.
-- **Feature candidates**: ID remapping to a narrower downstream ID, error responses for disabled managers, optional AxQOS-driven priority, and new regulators (for example latency targets or per-region budgets).
-
----
-
-## 20. Copyright
+## 19. Copyright
 
 Copyright © 2026 The MemScheduler authors. All rights reserved.
 
