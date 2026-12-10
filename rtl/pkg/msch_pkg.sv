@@ -4,7 +4,7 @@
 // Requirements: NFR-12
 
 // Each module uses only some of these items, so a module linted on its own
-// would report the rest as unused.
+// would report the rest as unused (rtl/lint_waivers.md, W-1).
 /* verilator lint_off UNUSEDPARAM */
 package msch_pkg;
 
@@ -117,8 +117,7 @@ package msch_pkg;
     logic [3:0]  wlast_mgr;
   } err_events_t;
 
-  // Why a waiting head did not commit, in priority order: external causes
-  // before self-inflicted ones.
+  // Why a waiting head did not commit, in order of precedence.
   typedef enum logic [2:0] {
     STALL_NONE,     // no head, or it committed
     STALL_DOWN,     // the issue register is full: downstream back-pressure
@@ -144,6 +143,12 @@ package msch_pkg;
   localparam int unsigned TEL_STALL_ARB    = 7;
   localparam int unsigned TEL_STALL_WDATA  = 8;
   localparam int unsigned TEL_COUNTERS     = 9;
+
+  // Width of a telemetry counter index, (i * 2 + d) * TEL_COUNTERS + c, for
+  // n managers.
+  function automatic int unsigned tel_index_width(input int unsigned n);
+    return $clog2(n * 2 * TEL_COUNTERS);
+  endfunction
 
   localparam int unsigned HEAD_WAIT_W = 32;   // HEAD_WAIT_MAX, saturating
 

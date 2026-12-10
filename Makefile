@@ -18,6 +18,10 @@ JOBS     ?= 8
 REPORTS  := $(BUILD)/reports
 # Every run leaves JUnit results in build/reports/.
 PYTEST   := pytest -q -n $(JOBS) --junitxml=$(REPORTS)/pytest.xml
+# make waves: the pytest arguments that select the tests to re-run.
+TEST     ?=
+# make synth: arguments for tools/synth.py, such as --missing or configuration names.
+ARGS     ?=
 
 # Parameter sets linted per module: NAME=VALUE pairs joined by commas. They
 # cover the extremes, depths that are not powers of two and both checker sides.
@@ -41,10 +45,10 @@ define lint_sets
 	done
 endef
 
-.PHONY: help setup env-check regs regs-check lint formal test-unit test-top check test synth coverage-report coverage clean
+.PHONY: help setup env-check regs regs-check lint formal test-unit test-top check test regress synth ppa-report perf perf-report coverage-report coverage ci waves clean
 
 help: ## List the targets
-	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-12s %s\n", $$1, $$2}'
+	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-20s %s\n", $$1, $$2}'
 
 setup: ## Build the contained environment: toolchain and .venv (idempotent)
 	bash tools/setup.sh
@@ -81,10 +85,26 @@ check: lint ## Quick tier: lint, then unit and top-level tests together
 	$(PYTEST) -m "not full" verif/tests
 
 test: lint formal ## Full tier: every test, configuration and seed, and every proof
+	$(PYTEST) -m "not signoff" verif/tests
+
+# Overnight, one step after another, so that the machine is not overloaded.
+regress: lint ## Sign-off tier: every proof with the deep ones, every test and 504 more random seed-runs, coverage
+	FORMAL_DEEP=1 bash tools/formal.sh
 	$(PYTEST) verif/tests
+	$(MAKE) coverage
+	$(MAKE) coverage-report
 
 synth: env-check ## ECP5 and generic synthesis of every configuration; summary in build/syn/
-	python3 tools/synth.py
+	python3 tools/synth.py $(ARGS)
+
+perf: env-check ## Performance workloads P1-P8, every variant and seed; results in build/perf/
+	python3 tools/run_perf.py $(ARGS)
+
+ppa-report: env-check ## PPA results of the stored synthesis runs: reports/ppa/results.md
+	python3 tools/ppa_report.py
+
+perf-report: env-check ## Performance results and plots from build/perf/: reports/perf/results.md
+	python3 tools/perf_report.py
 
 coverage-report: env-check ## Functional coverage of the latest runs, per configuration
 	python3 tools/coverage.py
@@ -94,6 +114,19 @@ coverage-report: env-check ## Functional coverage of the latest runs, per config
 coverage: env-check ## Line and toggle coverage of the RTL from the top-level Full tier, one seed per random test
 	MSCH_COVERAGE=1 pytest -q -n $(JOBS) --junitxml=$(REPORTS)/coverage-tests.xml -m "not sweep" verif/tests/top
 	python3 tools/rtlcov.py
+
+# Sequential sub-makes, so that make -j cannot read results before they exist.
+ci: env-check ## Everything a merge requires: test (lint, formal, Full tier), synth, coverage-report
+	$(MAKE) test
+	$(MAKE) synth
+	$(MAKE) coverage-report
+
+# One process, so that the waves are easy to find; separate models with
+# VCD tracing. Results stay apart from pytest.xml.
+waves: env-check ## Re-run tests with VCD waveforms: make waves TEST="verif/tests/top/test_smoke.py"
+	@[ -n "$(TEST)" ] || { echo 'make: name the tests, e.g. make waves TEST="verif/tests/top/test_smoke.py -k CFG-DEF"' >&2; exit 1; }
+	WAVES=1 pytest -q -n 0 --junitxml=$(REPORTS)/waves-tests.xml $(TEST)
+	@echo "waves (newest first):"; find $(BUILD)/sim -path '*_waves/runs/*' -name '*.vcd' -mmin -120 -printf '%T@ %p\n' | sort -rn | cut -d' ' -f2- | head -20
 
 clean: ## Remove build outputs
 	rm -rf $(BUILD)

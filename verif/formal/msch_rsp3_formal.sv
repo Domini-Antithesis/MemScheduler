@@ -51,7 +51,7 @@ module msch_rsp3_formal
 
   for (genvar i = 0; i < N; i++) begin : gen_mgr
     logic signed [TB_W-1:0] tb_level;
-    stall_e                 stall;
+    stall_e                 stall, wait_cause;
 
     msch_regulator #(.WRITE(1'b1), .MAX_OUTSTANDING(MAX_WR_OUTSTANDING), .R_BUF_DEPTH(0),
                      .BYTES_W(2)) u_reg (
@@ -60,7 +60,7 @@ module msch_rsp3_formal
       .head_valid(head_valid[i]), .head_beats(BEATS_W'(1)), .head_bytes(2'd1),
       .gate_ok(gate_ok[i]), .can_commit(can_commit[i]), .commit(commit[i]),
       .done(done[i]), .deliver(deliver[i]), .deliver_beat(1'b0),
-      .eligible(eligible[i]), .outstanding(outstanding[i]), .tb_level, .stall
+      .eligible(eligible[i]), .outstanding(outstanding[i]), .tb_level, .stall, .wait_cause
     );
 
     assign pending[i] = (outstanding[i] != '0);

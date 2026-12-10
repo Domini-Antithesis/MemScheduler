@@ -1,7 +1,8 @@
 # Copyright (c) 2026 The MemScheduler authors
 #
 # T-U-2: msch_arbiter against the reference model, cycle by cycle: the grant
-# in every cycle, and every pass and virtual time after every edge. Random
+# in every cycle, and after every edge each manager's offset, the state the
+# arbiter keeps, against P − V of the model's passes and virtual times. Random
 # eligibility with idle spells (so that the catch-up clamp acts), levels
 # that change now and then, strides that change, heads of random length and
 # size in each cost unit, and random back-pressure. The run asserts that the
@@ -187,12 +188,11 @@ async def run_unit(dut: Any, unit: int) -> None:
         # Mid-cycle: the registers hold the state after the last edge, and
         # the grant has settled for this cycle's inputs.
         await FallingEdge(dut.aclk)
-        state = (
-            unpack(int(dut.pass_q.value), pass_w, n),
-            unpack(int(dut.vtime_q.value), pass_w, LEVELS),
-        )
-        assert state == (model.p, model.v), (
-            f"cycle {cycle}: (passes, virtual times) = {state}, expected {(model.p, model.v)}"
+        offsets = unpack(int(dut.off_q.value), inc_w, n)
+        expected = [model.offset(i) for i in range(n)]
+        assert offsets == expected, (
+            f"cycle {cycle}: offsets {offsets}, expected {expected}; passes {model.p}, "
+            f"virtual times {model.v}, levels {model.level}"
         )
         want = model.select(eligible, can_commit)
         got_word = int(dut.grant.value)

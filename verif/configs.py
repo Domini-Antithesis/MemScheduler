@@ -1,7 +1,7 @@
 # Copyright (c) 2026 The MemScheduler authors
 #
-# configs: the named parameter sets (CFG-DEF, CFG-MIN, CFG-NPOT, CFG-MAX).
-# Tests (verif/tb/top.py) and synthesis (tools/synth.py) both take them
+# configs: the named parameter sets, as far as their parameters exist
+# yet. Tests (verif/tb/top.py) and synthesis (tools/synth.py) both take them
 # from here. Pure Python.
 
 from __future__ import annotations

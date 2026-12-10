@@ -2,13 +2,12 @@
 #
 # Direct Python dependencies of the project.
 # Lock after any change:  python3 tools/lock_requirements.py
-# Each entry says why it is here. Add packages only when the project needs them.
+# Each entry says why it is here.
 
 # Simulation testbench framework.
 cocotb>=2.1,<2.2
 
-# AXI manager models for ordinary upstream traffic. This release is verified
-# with cocotb 2.1.
+# AXI manager models for ordinary upstream traffic; checked with cocotb 2.1.
 cocotbext-axi==0.1.28
 
 # Test runner: cocotb's Python runner is driven from pytest.
@@ -20,6 +19,11 @@ pytest-xdist
 
 # Python lint and format.
 ruff
+
+# Plots of the performance report, rendered from stored results.
+# PSF-based licence (matplotlib); its dependencies are BSD, MIT, Apache-2.0
+# or HPND.
+matplotlib
 
 # Register generation from regs/memscheduler.rdl. The compiler is
 # MIT; the generators are LGPL-3.0 tools whose code never enters the IP. They

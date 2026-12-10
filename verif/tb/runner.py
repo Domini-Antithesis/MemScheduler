@@ -2,7 +2,7 @@
 #
 # runner: builds a Verilator model and runs cocotb tests on it, from pytest.
 # One build directory per top-level and parameter set, under build/sim/, so
-# configurations never share a model. Builds have assertions on
+# configurations never share a model. Builds have assertions enabled
 # and random initial values for unreset state. A model is rebuilt
 # only when one of its inputs changes: cocotb's Verilator runner would
 # otherwise recompile every model on every run. Tests may run in parallel
@@ -10,7 +10,9 @@
 # and each test runs in its own directory beside the model. With
 # MSCH_COVERAGE=1 the models collect Verilator line and toggle coverage, in
 # build directories of their own, and each run leaves coverage.dat
-# (make coverage).
+# (make coverage). With WAVES=1 they are built with VCD tracing,
+# also apart, and each run leaves dump.vcd in its directory (make waves). VCD,
+# not FST: Verilator's FST writer needs the system lz4 headers.
 
 from __future__ import annotations
 
@@ -32,6 +34,7 @@ WAIVERS = ROOT / "rtl" / "lint_waivers.vlt"  # Verilator only, so not in the fil
 SIM_BUILD = ROOT / "build" / "sim"
 BUILD_KEY_FILE = "msch-build-key"
 COVERAGE_ENV = "MSCH_COVERAGE"  # 1: build models with line and toggle coverage
+WAVES_ENV = "WAVES"  # 1: build models with VCD tracing and dump waves (make waves)
 COVERAGE_CFG = ROOT / "verif" / "tb" / "coverage.vlt"  # what coverage leaves out
 
 DEFAULT_SEED = 1
@@ -102,8 +105,12 @@ def run(
     coverage = os.environ.get(COVERAGE_ENV) == "1"
     if coverage:
         tag += "_cov"
+    # A model with VCD tracing (make waves) is built apart, so that switching
+    # between it and the normal model never forces a rebuild of either.
+    waves = os.environ.get(WAVES_ENV) == "1"
+    if waves:
+        tag += "_waves"
     build_dir = SIM_BUILD / toplevel / tag
-    waves = os.environ.get("WAVES") == "1"
     run_seed = seed if seed is not None else regression_seed()
 
     build_args = [

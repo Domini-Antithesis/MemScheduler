@@ -26,7 +26,7 @@ module msch_issue #(
   output logic [DESC_W-1:0]          down_desc
 );
 
-  localparam int unsigned ISSUE_DEPTH = 2;   // two entries sustain one grant per cycle
+  localparam int unsigned ISSUE_DEPTH = 2;   // a winner can commit while the previous one waits
 
   logic [IDX_W-1:0]  winner;
   logic [DESC_W-1:0] winner_desc;

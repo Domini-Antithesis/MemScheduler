@@ -37,7 +37,7 @@ module tb_msch_regulator
   logic aclk    = 1'b0;
   logic aresetn = 1'b0;
 
-  stall_e stall_cause;
+  stall_e stall_cause, wait_cause;
 
   msch_regulator #(
     .WRITE(WRITE), .MAX_OUTSTANDING(MAX_OUTSTANDING), .R_BUF_DEPTH(R_BUF_DEPTH),
@@ -47,7 +47,7 @@ module tb_msch_regulator
     .cfg('{limit: cfg_limit, tb_en: cfg_tb_en, tb_rate: cfg_tb_rate, tb_cap: cfg_tb_cap}),
     .tick, .head_valid, .head_beats, .head_bytes, .gate_ok, .can_commit,
     .commit, .done, .deliver, .deliver_beat,
-    .eligible, .outstanding, .tb_level, .stall(stall_cause)
+    .eligible, .outstanding, .tb_level, .stall(stall_cause), .wait_cause
   );
 
   assign stall = stall_cause;

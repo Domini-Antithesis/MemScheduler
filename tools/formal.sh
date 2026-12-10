@@ -5,8 +5,13 @@
 # own work directory under build/formal/, and prints one line per task.
 # Exits non-zero if any task does not pass.
 #
-#   tools/formal.sh            all SBY files
-#   tools/formal.sh msch_fifo  only verif/formal/msch_fifo.sby
+# Tasks named deep_* are deeper runs of a bounded check, too slow for the Full
+# tier: they run only with FORMAL_DEEP=1 (sign-off), and are otherwise listed
+# as skipped; the result of an earlier deep run is kept.
+#
+#   tools/formal.sh                 all SBY files
+#   tools/formal.sh msch_fifo       only verif/formal/msch_fifo.sby
+#   FORMAL_DEEP=1 tools/formal.sh   including the deep_* tasks
 
 set -euo pipefail
 
@@ -26,6 +31,10 @@ for job in "$@"; do
     [ -f "$sby_file" ] || { echo "formal: no $sby_file" >&2; exit 2; }
     for task in $(sby --dumptasks "$sby_file"); do
         dir="$out/${job}_$task"
+        if [[ "$task" == deep_* && "${FORMAL_DEEP:-0}" != 1 ]]; then
+            printf '%-4s  %-28s %5s  %s\n' SKIP "$job $task" "" "FORMAL_DEEP=1 runs it"
+            continue
+        fi
         start=$SECONDS
         if sby -f -d "$dir" "$sby_file" "$task" > /dev/null 2>&1; then
             result=PASS

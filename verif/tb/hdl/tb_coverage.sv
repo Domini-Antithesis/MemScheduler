@@ -39,6 +39,10 @@ module tb_coverage
   logic [1:0][2:0]         bucket_seen;
   logic [4:0]              error_seen;   // ERR_STATUS bit order
   logic                    snapshot_and_clear_seen;
+  // Telemetry busy with a sweep: a command waited for it, and a
+  // counter read waited for it.
+  logic                    command_held_seen;
+  logic                    read_held_seen;
   logic                    drain_busy_seen;
   logic                    reset_busy_seen;
 
@@ -59,6 +63,8 @@ module tb_coverage
     bucket_seen             = '0;
     error_seen              = '0;
     snapshot_and_clear_seen = 1'b0;
+    command_held_seen       = 1'b0;
+    read_held_seen          = 1'b0;
     drain_busy_seen         = 1'b0;
     reset_busy_seen         = 1'b0;
     was_running             = 1'b0;
@@ -150,6 +156,12 @@ module tb_coverage
       if (e.wlast_mismatch) error_seen[4] <= 1'b1;
       if (tb_memscheduler.u_dut.u_csr.tel_snapshot && tb_memscheduler.u_dut.u_csr.tel_clear) begin
         snapshot_and_clear_seen <= 1'b1;
+      end
+      if (tb_memscheduler.u_dut.u_csr.held_snap_q || tb_memscheduler.u_dut.u_csr.held_clr_q) begin
+        command_held_seen <= 1'b1;
+      end
+      if (tb_memscheduler.u_dut.u_csr.snap_pend_q && tb_memscheduler.u_dut.u_csr.tel_busy) begin
+        read_held_seen <= 1'b1;
       end
       if (!tb_memscheduler.u_dut.u_core.idle
           && (!g.enable || !(&mgr_enables()))) drain_busy_seen <= 1'b1;

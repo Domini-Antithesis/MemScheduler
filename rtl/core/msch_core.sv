@@ -1,7 +1,6 @@
 // Copyright (c) 2026 The MemScheduler authors
 //
-// msch_core: connects every datapath and control block below the register
-// block.
+// msch_core: connects the blocks below the register block.
 // Upstream ports are packed arrays with one element per manager. This module
 // alone defines the address descriptor; the queues and issue registers carry
 // it as an opaque vector. Configuration comes from the register block, and
@@ -124,11 +123,15 @@ module msch_core
   output logic                                  idle,
   output err_events_t                           err,
 
-  // Telemetry: commands in, snapshot registers out. All zero
-  // without telemetry.
+  // Telemetry: commands in, snapshots out, the per-manager
+  // counters through a read port (rd_data in the cycle after rd_en). All
+  // zero, and never busy, without telemetry.
   input  logic                                              tel_snapshot,
   input  logic                                              tel_clear,
-  output logic [N-1:0][1:0][TEL_COUNTERS-1:0][COUNTER_WIDTH-1:0] tel_cnt,
+  output logic                                              tel_busy,
+  input  logic                                              tel_rd_en,
+  input  logic [tel_index_width(N)-1:0]                     tel_rd_index,
+  output logic [COUNTER_WIDTH-1:0]                          tel_rd_data,
   output logic [N-1:0][1:0][HEAD_WAIT_W-1:0]                tel_wait_max,
   output logic [COUNTER_WIDTH-1:0]                          tel_cycles,
   output logic [COUNTER_WIDTH-1:0]                          tel_w_hol
@@ -173,17 +176,30 @@ module msch_core
     return shifted;
   endfunction
 
-  function automatic logic [BYTES_W-1:0] request_bytes(input logic [AXI_LEN_W-1:0] len,
+  function automatic logic [BYTES_W-1:0] request_bytes(input logic [BEATS_W-1:0]    beats,
                                                         input logic [AXI_SIZE_W-1:0] size);
-    return shift_by_size(BYTES_W'(request_beats(len)), size);
+    return shift_by_size(BYTES_W'(beats), size);
   endfunction
+
+  // A queue entry: the descriptor with its beat count and size in bytes,
+  // computed as the request enters, so that only flip-flops precede
+  // the comparisons and the arithmetic made with the head.
+  typedef struct packed {
+    ax_desc_t           desc;
+    logic [BEATS_W-1:0] beats;
+    logic [BYTES_W-1:0] bytes;
+  } q_entry_t;
+
+  localparam int unsigned ENTRY_W = $bits(q_entry_t);
 
   // Pass increments come from msch_pass_inc, one per manager and
   // direction.
   localparam int unsigned PASS_W = pass_width(DB);
   localparam int unsigned INC_W  = PASS_W - 1;
 
-  ax_desc_t [N-1:0]       ar_up, aw_up, ar_head, aw_head, ar_issue_head, aw_issue_head;
+  q_entry_t [N-1:0]       ar_up, aw_up, ar_entry, aw_entry;
+  ax_desc_t [N-1:0]       ar_head, aw_head, ar_issue_head, aw_issue_head;
+  logic     [N-1:0][BEATS_W-1:0] ar_beats, aw_beats;
   ax_desc_t               ar_out, aw_out;
   logic     [IDX_W-1:0]   ar_out_mgr, aw_out_mgr;
   logic     [N-1:0]       ar_head_valid, aw_head_valid;
@@ -197,7 +213,11 @@ module msch_core
   logic     [N-1:0][1:0]       mgr_level;
   logic     [N-1:0][INC_W-1:0] ar_inc, aw_inc;
   logic     [N-1:0][BYTES_W-1:0] ar_bytes, aw_bytes;
-  stall_e   [N-1:0]       rd_stall, wr_stall;
+  stall_e   [N-1:0]       rd_stall, wr_stall, rd_wait, wr_wait;
+  // The stall cause with the commit applied: the bench's coverage and its
+  // telemetry reference read it; telemetry applies the commit itself.
+  logic                   unused_stall;
+  assign unused_stall = ^{rd_stall, wr_stall};
 
   // Every READY output is low while reset is applied. run_q
   // rises at the first edge at which aresetn is sampled high; READYs that
@@ -207,21 +227,29 @@ module msch_core
 
   // Token-bucket refill timer: one tick every REG_PERIOD cycles, a
   // period of 0 behaving as 1. The tick is a register, tick = (count ≥
-  // period − 1) computed a cycle ahead, because it fans out to every bucket.
-  // A period lowered below the count ticks on the next cycle.
+  // period − 1) computed a cycle ahead. Each bucket has its own copy of the
+  // register, because the tick selects the rate at the start of the bucket's
+  // arithmetic and one register driving every bucket would be slow to reach
+  // them all. A period lowered below the count ticks on the next cycle.
   logic [15:0] tick_cnt_q, tick_cnt_d, period_m1;
-  logic        tick;
+  logic        tick, tick_next;
+  (* keep *) logic [N-1:0] rd_tick, wr_tick;
 
   assign period_m1  = (glb_cfg.reg_period == '0) ? '0 : glb_cfg.reg_period - 1'b1;
   assign tick_cnt_d = tick ? '0 : tick_cnt_q + 1'b1;
+  assign tick_next  = (tick_cnt_d >= period_m1);
 
   always_ff @(posedge aclk) begin
     if (!aresetn) begin
       tick_cnt_q <= '0;
       tick       <= 1'b0;
+      rd_tick    <= '0;
+      wr_tick    <= '0;
     end else begin
       tick_cnt_q <= tick_cnt_d;
-      tick       <= (tick_cnt_d >= period_m1);
+      tick       <= tick_next;
+      rd_tick    <= {N{tick_next}};
+      wr_tick    <= {N{tick_next}};
     end
   end
 
@@ -247,12 +275,20 @@ module msch_core
     logic                                        w_data_ahead;
     logic signed [TB_W-1:0]                      rd_tb_level, wr_tb_level;
 
-    assign ar_up[i] = '{addr: s_axi_araddr[i], id: s_axi_arid[i], len: s_axi_arlen[i],
-                        size: s_axi_arsize[i], burst: s_axi_arburst[i], lock: s_axi_arlock[i],
-                        cache: s_axi_arcache[i], prot: s_axi_arprot[i], qos: s_axi_arqos[i]};
-    assign aw_up[i] = '{addr: s_axi_awaddr[i], id: s_axi_awid[i], len: s_axi_awlen[i],
-                        size: s_axi_awsize[i], burst: s_axi_awburst[i], lock: s_axi_awlock[i],
-                        cache: s_axi_awcache[i], prot: s_axi_awprot[i], qos: s_axi_awqos[i]};
+    assign ar_up[i] = '{
+      desc: '{addr: s_axi_araddr[i], id: s_axi_arid[i], len: s_axi_arlen[i],
+              size: s_axi_arsize[i], burst: s_axi_arburst[i], lock: s_axi_arlock[i],
+              cache: s_axi_arcache[i], prot: s_axi_arprot[i], qos: s_axi_arqos[i]},
+      beats: request_beats(s_axi_arlen[i]),
+      bytes: request_bytes(request_beats(s_axi_arlen[i]), s_axi_arsize[i])
+    };
+    assign aw_up[i] = '{
+      desc: '{addr: s_axi_awaddr[i], id: s_axi_awid[i], len: s_axi_awlen[i],
+              size: s_axi_awsize[i], burst: s_axi_awburst[i], lock: s_axi_awlock[i],
+              cache: s_axi_awcache[i], prot: s_axi_awprot[i], qos: s_axi_awqos[i]},
+      beats: request_beats(s_axi_awlen[i]),
+      bytes: request_bytes(request_beats(s_axi_awlen[i]), s_axi_awsize[i])
+    };
 
     // Admission (FR-11): out of reset, and enabled globally and for this
     // manager. All three are registers, so AxREADY never depends on AxVALID.
@@ -261,19 +297,38 @@ module msch_core
     // enter, so that the data drains; w_data_ahead is a register.
     assign aw_admit = admit || (run_q && w_data_ahead);
 
-    msch_ingress #(.DEPTH(AR_QUEUE_DEPTH), .DESC_W(DESC_W)) u_ar_ingress (
+    msch_ingress #(.DEPTH(AR_QUEUE_DEPTH), .DESC_W(ENTRY_W)) u_ar_ingress (
       .aclk, .aresetn, .enable(admit),
       .up_valid(s_axi_arvalid[i]), .up_ready(s_axi_arready[i]), .up_desc(ar_up[i]),
-      .head_valid(ar_head_valid[i]), .head_desc(ar_head[i]), .commit(ar_grant[i]),
+      .head_valid(ar_head_valid[i]), .head_desc(ar_entry[i]), .commit(ar_grant[i]),
       .level(ar_level)
     );
 
-    msch_ingress #(.DEPTH(AW_QUEUE_DEPTH), .DESC_W(DESC_W)) u_aw_ingress (
+    msch_ingress #(.DEPTH(AW_QUEUE_DEPTH), .DESC_W(ENTRY_W)) u_aw_ingress (
       .aclk, .aresetn, .enable(aw_admit),
       .up_valid(s_axi_awvalid[i]), .up_ready(s_axi_awready[i]), .up_desc(aw_up[i]),
-      .head_valid(aw_head_valid[i]), .head_desc(aw_head[i]), .commit(aw_grant[i]),
+      .head_valid(aw_head_valid[i]), .head_desc(aw_entry[i]), .commit(aw_grant[i]),
       .level(aw_level)
     );
+
+    assign ar_head[i]  = ar_entry[i].desc;
+    assign aw_head[i]  = aw_entry[i].desc;
+    assign ar_beats[i] = ar_entry[i].beats;
+    assign aw_beats[i] = aw_entry[i].beats;
+
+`ifdef MSCH_ASSERTIONS
+    // The counts stored with a head are those of its AxLEN and AxSIZE.
+    always_ff @(posedge aclk) begin
+      if (aresetn) begin
+        a_core_ar_counts: assert (!ar_head_valid[i]
+                                  || (ar_beats[i] == request_beats(ar_head[i].len)
+                                      && ar_entry[i].bytes == request_bytes(ar_beats[i], ar_head[i].size)));
+        a_core_aw_counts: assert (!aw_head_valid[i]
+                                  || (aw_beats[i] == request_beats(aw_head[i].len)
+                                      && aw_entry[i].bytes == request_bytes(aw_beats[i], aw_head[i].size)));
+      end
+    end
+`endif
 
     // Write data for accepted AWs is taken whatever the admission enable, so
     // their writes drain; with admission off, data ahead of its AW waits.
@@ -288,7 +343,7 @@ module msch_core
       .head_last(wf_last[i]), .pop(wf_pop[i]), .level(w_level),
       .admit, .aw_accept(s_axi_awvalid[i] && s_axi_awready[i]),
       .aw_accept_beats(request_beats(s_axi_awlen[i])), .data_ahead(w_data_ahead),
-      .gate_en(mgr_cfg[i].wgate_en), .aw_beats(request_beats(aw_head[i].len)),
+      .gate_en(mgr_cfg[i].wgate_en), .aw_beats(aw_beats[i]),
       .aw_commit(aw_grant[i]), .gate_ok(wgate_ok)
     );
     assign s_axi_wready[i] = wbuf_ready && run_q;
@@ -297,29 +352,29 @@ module msch_core
       .WRITE(1'b0), .MAX_OUTSTANDING(MAX_RD_OUTSTANDING), .R_BUF_DEPTH(R_BUF_DEPTH),
       .BYTES_W(BYTES_W)
     ) u_rd_regulator (
-      .aclk, .aresetn, .cfg(mgr_cfg[i].rd), .tick,
-      .head_valid(ar_head_valid[i]), .head_beats(request_beats(ar_head[i].len)),
+      .aclk, .aresetn, .cfg(mgr_cfg[i].rd), .tick(rd_tick[i]),
+      .head_valid(ar_head_valid[i]), .head_beats(ar_beats[i]),
       .head_bytes(ar_bytes[i]), .gate_ok(1'b1),
       .can_commit(ar_can_commit), .commit(ar_grant[i]), .done(r_done[i]),
       .deliver(r_deliver[i]), .deliver_beat(r_deliver_beat[i]),
       .eligible(ar_eligible[i]), .outstanding(rd_outstanding), .tb_level(rd_tb_level),
-      .stall(rd_stall[i])
+      .stall(rd_stall[i]), .wait_cause(rd_wait[i])
     );
 
     msch_regulator #(
       .WRITE(1'b1), .MAX_OUTSTANDING(MAX_WR_OUTSTANDING), .R_BUF_DEPTH(0), .BYTES_W(BYTES_W)
     ) u_wr_regulator (
-      .aclk, .aresetn, .cfg(mgr_cfg[i].wr), .tick,
-      .head_valid(aw_head_valid[i]), .head_beats(request_beats(aw_head[i].len)),
+      .aclk, .aresetn, .cfg(mgr_cfg[i].wr), .tick(wr_tick[i]),
+      .head_valid(aw_head_valid[i]), .head_beats(aw_beats[i]),
       .head_bytes(aw_bytes[i]), .gate_ok(wgate_ok),
       .can_commit(aw_can_commit), .commit(aw_grant[i]), .done(b_done[i]),
       .deliver(b_deliver[i]), .deliver_beat(1'b0),
       .eligible(aw_eligible[i]), .outstanding(wr_outstanding), .tb_level(wr_tb_level),
-      .stall(wr_stall[i])
+      .stall(wr_stall[i]), .wait_cause(wr_wait[i])
     );
 
-    assign ar_bytes[i]       = request_bytes(ar_head[i].len, ar_head[i].size);
-    assign aw_bytes[i]       = request_bytes(aw_head[i].len, aw_head[i].size);
+    assign ar_bytes[i]       = ar_entry[i].bytes;
+    assign aw_bytes[i]       = aw_entry[i].bytes;
     assign rd_pending[i]     = (rd_outstanding != '0);
     assign wr_pending[i]     = (wr_outstanding != '0);
     assign r_deliver_beat[i] = s_axi_rvalid[i] && s_axi_rready[i];
@@ -357,11 +412,11 @@ module msch_core
     // the direction's cost unit.
     assign mgr_level[i] = mgr_cfg[i].prio;
     msch_pass_inc #(.DATA_BYTES(DB)) u_ar_pass_inc (
-      .unit(glb_cfg.rd_cost), .stride(mgr_cfg[i].stride), .len(ar_head[i].len),
+      .unit(glb_cfg.rd_cost), .stride(mgr_cfg[i].stride), .beats(ar_beats[i]),
       .size(ar_head[i].size), .inc(ar_inc[i])
     );
     msch_pass_inc #(.DATA_BYTES(DB)) u_aw_pass_inc (
-      .unit(glb_cfg.wr_cost), .stride(mgr_cfg[i].stride), .len(aw_head[i].len),
+      .unit(glb_cfg.wr_cost), .stride(mgr_cfg[i].stride), .beats(aw_beats[i]),
       .size(aw_head[i].size), .inc(aw_inc[i])
     );
   end
@@ -420,7 +475,7 @@ module msch_core
 
   // -------------------------------------------------------------------------
   // Write data: the write-order token is pushed in the same edge as the AW
-  // commit (fixes F-01).
+  // commit, so that write data can never overtake its address.
 
   always_comb begin
     aw_winner = '0;
@@ -490,7 +545,7 @@ module msch_core
     logic [1:0][N-1:0][BYTES_W-1:0]  tel_bytes;
     logic [1:0][N-1:0][7:0]          tel_outstanding;
     logic [1:0][N-1:0][4:0]          tel_level;
-    logic [1:0][N-1:0][$bits(stall_e)-1:0] tel_stall;
+    logic [1:0][N-1:0][$bits(stall_e)-1:0] tel_wait;
 
     always_comb begin
       tel_commit[DIR_RD]     = ar_grant;
@@ -504,8 +559,8 @@ module msch_core
         tel_outstanding[DIR_WR][i] = mgr_status[i].wr_outstanding;
         tel_level[DIR_RD][i]       = mgr_status[i].ar_level;
         tel_level[DIR_WR][i]       = mgr_status[i].aw_level;
-        tel_stall[DIR_RD][i]       = rd_stall[i];
-        tel_stall[DIR_WR][i]       = wr_stall[i];
+        tel_wait[DIR_RD][i]        = rd_wait[i];
+        tel_wait[DIR_WR][i]        = wr_wait[i];
       end
     end
 
@@ -514,20 +569,23 @@ module msch_core
     ) u_telemetry (
       .aclk, .aresetn,
       .commit(tel_commit), .bytes(tel_bytes), .head_valid(tel_head_valid),
-      .outstanding(tel_outstanding), .queue_level(tel_level), .stall(tel_stall),
+      .outstanding(tel_outstanding), .queue_level(tel_level), .wait_cause(tel_wait),
       .w_hol_stall,
-      .snapshot(tel_snapshot), .clear(tel_clear),
-      .snap_cnt(tel_cnt), .snap_wait_max(tel_wait_max),
+      .snapshot(tel_snapshot), .clear(tel_clear), .busy(tel_busy),
+      .rd_en(tel_rd_en), .rd_index(tel_rd_index), .rd_data(tel_rd_data),
+      .snap_wait_max(tel_wait_max),
       .snap_cycles(tel_cycles), .snap_w_hol(tel_w_hol)
     );
   end else begin : gen_no_telemetry
-    assign tel_cnt      = '0;
+    assign tel_busy     = 1'b0;
+    assign tel_rd_data  = '0;
     assign tel_wait_max = '0;
     assign tel_cycles   = '0;
     assign tel_w_hol    = '0;
 
     logic unused_tel;
-    assign unused_tel = ^{tel_snapshot, tel_clear, rd_stall, wr_stall, w_hol_stall};
+    assign unused_tel = ^{tel_snapshot, tel_clear, tel_rd_en, tel_rd_index, rd_wait, wr_wait,
+                          w_hol_stall};
   end
 
 endmodule

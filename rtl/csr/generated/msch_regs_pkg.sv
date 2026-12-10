@@ -151,25 +151,41 @@ package msch_regs_pkg;
         memscheduler__status_f_desc_5ebf8402__in_t valid;
     } memscheduler__err_info__in_t;
 
-    typedef struct {
-        logic [31:0] next;
-    } memscheduler__status_f_desc_25d1e971_w32__in_t;
+    typedef struct packed {
+        logic [31:0] value;
+    } memscheduler__counter_word_r_desc_5d195b7a__external__fields__in_t;
 
     typedef struct {
-        memscheduler__status_f_desc_25d1e971_w32__in_t value;
-    } memscheduler__counter_word_r_desc_5d195b7a__in_t;
+        logic rd_ack;
+        memscheduler__counter_word_r_desc_5d195b7a__external__fields__in_t rd_data;
+    } memscheduler__counter_word_r_desc_5d195b7a__external__in_t;
+
+    typedef struct packed {
+        logic [31:0] value;
+    } memscheduler__counter_word_r_desc_71ef8f20__external__fields__in_t;
 
     typedef struct {
-        memscheduler__status_f_desc_25d1e971_w32__in_t value;
-    } memscheduler__counter_word_r_desc_71ef8f20__in_t;
+        logic rd_ack;
+        memscheduler__counter_word_r_desc_71ef8f20__external__fields__in_t rd_data;
+    } memscheduler__counter_word_r_desc_71ef8f20__external__in_t;
+
+    typedef struct packed {
+        logic [31:0] value;
+    } memscheduler__counter_word_r_desc_91f06392__external__fields__in_t;
 
     typedef struct {
-        memscheduler__status_f_desc_25d1e971_w32__in_t value;
-    } memscheduler__counter_word_r_desc_91f06392__in_t;
+        logic rd_ack;
+        memscheduler__counter_word_r_desc_91f06392__external__fields__in_t rd_data;
+    } memscheduler__counter_word_r_desc_91f06392__external__in_t;
+
+    typedef struct packed {
+        logic [31:0] value;
+    } memscheduler__counter_word_r_desc_28364764__external__fields__in_t;
 
     typedef struct {
-        memscheduler__status_f_desc_25d1e971_w32__in_t value;
-    } memscheduler__counter_word_r_desc_28364764__in_t;
+        logic rd_ack;
+        memscheduler__counter_word_r_desc_28364764__external__fields__in_t rd_data;
+    } memscheduler__counter_word_r_desc_28364764__external__in_t;
 
     typedef struct {
         logic swwe;
@@ -290,9 +306,14 @@ package msch_regs_pkg;
         memscheduler__status_f_desc_1f1eb72e_w32__in_t value;
     } memscheduler__mgr_rf__tb_level_r__in_t;
 
+    typedef struct packed {
+        logic [31:0] value;
+    } memscheduler__counter_word_r__external__fields__in_t;
+
     typedef struct {
-        memscheduler__status_f_desc_25d1e971_w32__in_t value;
-    } memscheduler__counter_word_r__in_t;
+        logic rd_ack;
+        memscheduler__counter_word_r__external__fields__in_t rd_data;
+    } memscheduler__counter_word_r__external__in_t;
 
     typedef struct {
         memscheduler__mgr_rf__mgr_ctrl__in_t mgr_ctrl;
@@ -306,42 +327,42 @@ package msch_regs_pkg;
         memscheduler__mgr_rf__mgr_status1__in_t mgr_status1;
         memscheduler__mgr_rf__tb_level_r__in_t rd_tb_level;
         memscheduler__mgr_rf__tb_level_r__in_t wr_tb_level;
-        memscheduler__counter_word_r__in_t rd_reqs_lo;
-        memscheduler__counter_word_r__in_t rd_reqs_hi;
-        memscheduler__counter_word_r__in_t rd_bytes_lo;
-        memscheduler__counter_word_r__in_t rd_bytes_hi;
-        memscheduler__counter_word_r__in_t rd_occ_acc_lo;
-        memscheduler__counter_word_r__in_t rd_occ_acc_hi;
-        memscheduler__counter_word_r__in_t rd_queue_acc_lo;
-        memscheduler__counter_word_r__in_t rd_queue_acc_hi;
-        memscheduler__counter_word_r__in_t rd_stall_down_lo;
-        memscheduler__counter_word_r__in_t rd_stall_down_hi;
-        memscheduler__counter_word_r__in_t rd_stall_limit_lo;
-        memscheduler__counter_word_r__in_t rd_stall_limit_hi;
-        memscheduler__counter_word_r__in_t rd_stall_budget_lo;
-        memscheduler__counter_word_r__in_t rd_stall_budget_hi;
-        memscheduler__counter_word_r__in_t rd_stall_arb_lo;
-        memscheduler__counter_word_r__in_t rd_stall_arb_hi;
-        memscheduler__counter_word_r__in_t rd_head_wait_max;
-        memscheduler__counter_word_r__in_t wr_reqs_lo;
-        memscheduler__counter_word_r__in_t wr_reqs_hi;
-        memscheduler__counter_word_r__in_t wr_bytes_lo;
-        memscheduler__counter_word_r__in_t wr_bytes_hi;
-        memscheduler__counter_word_r__in_t wr_occ_acc_lo;
-        memscheduler__counter_word_r__in_t wr_occ_acc_hi;
-        memscheduler__counter_word_r__in_t wr_queue_acc_lo;
-        memscheduler__counter_word_r__in_t wr_queue_acc_hi;
-        memscheduler__counter_word_r__in_t wr_stall_down_lo;
-        memscheduler__counter_word_r__in_t wr_stall_down_hi;
-        memscheduler__counter_word_r__in_t wr_stall_limit_lo;
-        memscheduler__counter_word_r__in_t wr_stall_limit_hi;
-        memscheduler__counter_word_r__in_t wr_stall_budget_lo;
-        memscheduler__counter_word_r__in_t wr_stall_budget_hi;
-        memscheduler__counter_word_r__in_t wr_stall_arb_lo;
-        memscheduler__counter_word_r__in_t wr_stall_arb_hi;
-        memscheduler__counter_word_r__in_t wr_stall_wdata_lo;
-        memscheduler__counter_word_r__in_t wr_stall_wdata_hi;
-        memscheduler__counter_word_r__in_t wr_head_wait_max;
+        memscheduler__counter_word_r__external__in_t rd_reqs_lo;
+        memscheduler__counter_word_r__external__in_t rd_reqs_hi;
+        memscheduler__counter_word_r__external__in_t rd_bytes_lo;
+        memscheduler__counter_word_r__external__in_t rd_bytes_hi;
+        memscheduler__counter_word_r__external__in_t rd_occ_acc_lo;
+        memscheduler__counter_word_r__external__in_t rd_occ_acc_hi;
+        memscheduler__counter_word_r__external__in_t rd_queue_acc_lo;
+        memscheduler__counter_word_r__external__in_t rd_queue_acc_hi;
+        memscheduler__counter_word_r__external__in_t rd_stall_down_lo;
+        memscheduler__counter_word_r__external__in_t rd_stall_down_hi;
+        memscheduler__counter_word_r__external__in_t rd_stall_limit_lo;
+        memscheduler__counter_word_r__external__in_t rd_stall_limit_hi;
+        memscheduler__counter_word_r__external__in_t rd_stall_budget_lo;
+        memscheduler__counter_word_r__external__in_t rd_stall_budget_hi;
+        memscheduler__counter_word_r__external__in_t rd_stall_arb_lo;
+        memscheduler__counter_word_r__external__in_t rd_stall_arb_hi;
+        memscheduler__counter_word_r__external__in_t rd_head_wait_max;
+        memscheduler__counter_word_r__external__in_t wr_reqs_lo;
+        memscheduler__counter_word_r__external__in_t wr_reqs_hi;
+        memscheduler__counter_word_r__external__in_t wr_bytes_lo;
+        memscheduler__counter_word_r__external__in_t wr_bytes_hi;
+        memscheduler__counter_word_r__external__in_t wr_occ_acc_lo;
+        memscheduler__counter_word_r__external__in_t wr_occ_acc_hi;
+        memscheduler__counter_word_r__external__in_t wr_queue_acc_lo;
+        memscheduler__counter_word_r__external__in_t wr_queue_acc_hi;
+        memscheduler__counter_word_r__external__in_t wr_stall_down_lo;
+        memscheduler__counter_word_r__external__in_t wr_stall_down_hi;
+        memscheduler__counter_word_r__external__in_t wr_stall_limit_lo;
+        memscheduler__counter_word_r__external__in_t wr_stall_limit_hi;
+        memscheduler__counter_word_r__external__in_t wr_stall_budget_lo;
+        memscheduler__counter_word_r__external__in_t wr_stall_budget_hi;
+        memscheduler__counter_word_r__external__in_t wr_stall_arb_lo;
+        memscheduler__counter_word_r__external__in_t wr_stall_arb_hi;
+        memscheduler__counter_word_r__external__in_t wr_stall_wdata_lo;
+        memscheduler__counter_word_r__external__in_t wr_stall_wdata_hi;
+        memscheduler__counter_word_r__external__in_t wr_head_wait_max;
     } memscheduler__mgr_rf__in_t;
 
     typedef struct {
@@ -351,10 +372,10 @@ package msch_regs_pkg;
         memscheduler__status__in_t status;
         memscheduler__err_status__in_t err_status;
         memscheduler__err_info__in_t err_info;
-        memscheduler__counter_word_r_desc_5d195b7a__in_t cycles_lo;
-        memscheduler__counter_word_r_desc_71ef8f20__in_t cycles_hi;
-        memscheduler__counter_word_r_desc_91f06392__in_t w_hol_stall_lo;
-        memscheduler__counter_word_r_desc_28364764__in_t w_hol_stall_hi;
+        memscheduler__counter_word_r_desc_5d195b7a__external__in_t cycles_lo;
+        memscheduler__counter_word_r_desc_71ef8f20__external__in_t cycles_hi;
+        memscheduler__counter_word_r_desc_91f06392__external__in_t w_hol_stall_lo;
+        memscheduler__counter_word_r_desc_28364764__external__in_t w_hol_stall_hi;
         memscheduler__mgr_rf__in_t mgr[16];
     } memscheduler__in_t;
 
@@ -438,6 +459,26 @@ package msch_regs_pkg;
     } memscheduler__irq_en__out_t;
 
     typedef struct {
+        logic req;
+        logic req_is_wr;
+    } memscheduler__counter_word_r_desc_5d195b7a__external__out_t;
+
+    typedef struct {
+        logic req;
+        logic req_is_wr;
+    } memscheduler__counter_word_r_desc_71ef8f20__external__out_t;
+
+    typedef struct {
+        logic req;
+        logic req_is_wr;
+    } memscheduler__counter_word_r_desc_91f06392__external__out_t;
+
+    typedef struct {
+        logic req;
+        logic req_is_wr;
+    } memscheduler__counter_word_r_desc_28364764__external__out_t;
+
+    typedef struct {
         logic value;
     } memscheduler__mgr_config_f_desc_fd6f12a8__out_t;
 
@@ -513,6 +554,11 @@ package msch_regs_pkg;
     } memscheduler__mgr_rf__tb_cap_r__out_t;
 
     typedef struct {
+        logic req;
+        logic req_is_wr;
+    } memscheduler__counter_word_r__external__out_t;
+
+    typedef struct {
         memscheduler__mgr_rf__mgr_ctrl__out_t mgr_ctrl;
         memscheduler__mgr_rf__mgr_stride__out_t mgr_stride;
         memscheduler__mgr_rf__mgr_limit__out_t mgr_limit;
@@ -520,6 +566,42 @@ package msch_regs_pkg;
         memscheduler__mgr_rf__tb_cap_r__out_t rd_tb_cap;
         memscheduler__mgr_rf__tb_rate_r__out_t wr_tb_rate;
         memscheduler__mgr_rf__tb_cap_r__out_t wr_tb_cap;
+        memscheduler__counter_word_r__external__out_t rd_reqs_lo;
+        memscheduler__counter_word_r__external__out_t rd_reqs_hi;
+        memscheduler__counter_word_r__external__out_t rd_bytes_lo;
+        memscheduler__counter_word_r__external__out_t rd_bytes_hi;
+        memscheduler__counter_word_r__external__out_t rd_occ_acc_lo;
+        memscheduler__counter_word_r__external__out_t rd_occ_acc_hi;
+        memscheduler__counter_word_r__external__out_t rd_queue_acc_lo;
+        memscheduler__counter_word_r__external__out_t rd_queue_acc_hi;
+        memscheduler__counter_word_r__external__out_t rd_stall_down_lo;
+        memscheduler__counter_word_r__external__out_t rd_stall_down_hi;
+        memscheduler__counter_word_r__external__out_t rd_stall_limit_lo;
+        memscheduler__counter_word_r__external__out_t rd_stall_limit_hi;
+        memscheduler__counter_word_r__external__out_t rd_stall_budget_lo;
+        memscheduler__counter_word_r__external__out_t rd_stall_budget_hi;
+        memscheduler__counter_word_r__external__out_t rd_stall_arb_lo;
+        memscheduler__counter_word_r__external__out_t rd_stall_arb_hi;
+        memscheduler__counter_word_r__external__out_t rd_head_wait_max;
+        memscheduler__counter_word_r__external__out_t wr_reqs_lo;
+        memscheduler__counter_word_r__external__out_t wr_reqs_hi;
+        memscheduler__counter_word_r__external__out_t wr_bytes_lo;
+        memscheduler__counter_word_r__external__out_t wr_bytes_hi;
+        memscheduler__counter_word_r__external__out_t wr_occ_acc_lo;
+        memscheduler__counter_word_r__external__out_t wr_occ_acc_hi;
+        memscheduler__counter_word_r__external__out_t wr_queue_acc_lo;
+        memscheduler__counter_word_r__external__out_t wr_queue_acc_hi;
+        memscheduler__counter_word_r__external__out_t wr_stall_down_lo;
+        memscheduler__counter_word_r__external__out_t wr_stall_down_hi;
+        memscheduler__counter_word_r__external__out_t wr_stall_limit_lo;
+        memscheduler__counter_word_r__external__out_t wr_stall_limit_hi;
+        memscheduler__counter_word_r__external__out_t wr_stall_budget_lo;
+        memscheduler__counter_word_r__external__out_t wr_stall_budget_hi;
+        memscheduler__counter_word_r__external__out_t wr_stall_arb_lo;
+        memscheduler__counter_word_r__external__out_t wr_stall_arb_hi;
+        memscheduler__counter_word_r__external__out_t wr_stall_wdata_lo;
+        memscheduler__counter_word_r__external__out_t wr_stall_wdata_hi;
+        memscheduler__counter_word_r__external__out_t wr_head_wait_max;
     } memscheduler__mgr_rf__out_t;
 
     typedef struct {
@@ -528,6 +610,10 @@ package msch_regs_pkg;
         memscheduler__reg_period__out_t reg_period;
         memscheduler__err_status__out_t err_status;
         memscheduler__irq_en__out_t irq_en;
+        memscheduler__counter_word_r_desc_5d195b7a__external__out_t cycles_lo;
+        memscheduler__counter_word_r_desc_71ef8f20__external__out_t cycles_hi;
+        memscheduler__counter_word_r_desc_91f06392__external__out_t w_hol_stall_lo;
+        memscheduler__counter_word_r_desc_28364764__external__out_t w_hol_stall_hi;
         memscheduler__mgr_rf__out_t mgr[16];
     } memscheduler__out_t;
 endpackage

@@ -66,8 +66,8 @@ GLOBAL: dict[str, Register] = {
         0x004,
         (
             Field("patch", 0, 16, "RO", 0x0),
-            Field("minor", 16, 8, "RO", 0x4),
-            Field("major", 24, 8, "RO", 0x0),
+            Field("minor", 16, 8, "RO", 0x0),
+            Field("major", 24, 8, "RO", 0x1),
         ),
     ),
     "hw_cfg0": Register(

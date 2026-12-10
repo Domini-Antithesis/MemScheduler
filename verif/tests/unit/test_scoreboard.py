@@ -2,7 +2,7 @@
 #
 # T-SB-1: self-test of the fan-in scoreboard and the port monitor
 # (testbench infrastructure). A legal exchange between two managers and the
-# downstream port passes and drains. Each scoreboard check is then broken
+# downstream port passes and drains. Each check is then broken
 # by one change to that exchange, and the scoreboard must report it.
 # Without a simulator.
 # Requirements: NFR-10

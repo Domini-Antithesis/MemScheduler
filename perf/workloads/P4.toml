@@ -1,0 +1,70 @@
+# Copyright (c) 2026 The MemScheduler authors
+#
+# P4: a high-priority manager with and without a cap, against
+# three bulk managers at level 0. The high-priority manager saturates, 32
+# requests kept open, so that strict priority shows its worst case. The
+# downstream accepts few requests, so that the backlog waits for
+# MemScheduler's decision. In the buffered variants the high-priority
+# manager's reads also wait for read-buffer credit (32 beats against a few
+# hundred cycles of latency), which lets the others in; the cut-through
+# variants have no such credit and show strict priority alone.
+
+id = "P4"
+title = "Strict priority, with and without a cap"
+question = "Does strict priority starve, and does a cap fix it?"
+metric = "Level-0 bandwidth; the high-priority manager's latency"
+config = "CFG-DEF"
+warmup = 10000
+window = 200000
+seeds = [1, 2, 3, 4, 5]
+
+[downstream]
+name = "dram-like, shallow queue"
+queue_depth = 2
+service_rate = 0.75
+base_latency = 30
+write_ack_latency = 10
+rw_turnaround = 8
+batch_beats = 64
+blackout_period = 1560
+blackout_length = 70
+reorder_window = 1
+
+[defaults]
+reads = 0.5
+lengths = [15, 63]
+open = 8
+arrival = "saturate"
+ids = [0, 1, 2, 3]
+
+[[manager]]  # the high-priority manager
+lengths = [3, 15]
+open = 32
+
+[[variant]]
+name = "B1"
+base = "B1"
+
+[[variant]]
+name = "B3 priority"
+base = "B3"
+prio = [3, 0, 0, 0]
+
+[[variant]]
+name = "B3 priority and cap"
+base = "B3"
+prio = [3, 0, 0, 0]
+caps = [0.25, 0, 0, 0]
+
+[[variant]]
+name = "B3 priority, cut-through"
+base = "B3"
+prio = [3, 0, 0, 0]
+parameters = { R_BUF_DEPTH = 0 }
+
+[[variant]]
+name = "B3 priority and cap, cut-through"
+base = "B3"
+prio = [3, 0, 0, 0]
+caps = [0.25, 0, 0, 0]
+parameters = { R_BUF_DEPTH = 0 }

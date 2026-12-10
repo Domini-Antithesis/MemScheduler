@@ -1,7 +1,7 @@
 # Copyright (c) 2026 The MemScheduler authors
 #
 """Programming helpers: register values from the quantities software thinks
-in, following the documented programming sequences.
+in, following the programming sequences of the register map.
 
 - `strides`: weighted shares to `MGR_STRIDE.STRIDE` values.
 - `buckets`: bandwidth caps to `REG_PERIOD` and each bucket's `RATE` and `CAP`.
@@ -78,7 +78,7 @@ def buckets(
     bandwidths: Sequence[Number], clock_hz: Number, max_burst_bytes: Sequence[int] | int
 ) -> BucketPlan:
     """Bucket settings for bandwidth caps of `bandwidths` bytes per second at
-    `clock_hz` ("Bandwidth cap").
+    `clock_hz`.
 
     `REG_PERIOD` is the smallest period in which the smallest cap earns at
     least 50 bytes, so that rounding `RATE` moves no cap by more than 1 %. `CAP` is

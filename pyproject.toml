@@ -13,7 +13,7 @@ select = ["E", "W", "F", "I", "B", "UP", "SIM"]
 
 [tool.ruff.lint.isort]
 # The register model is imported from sw/python (on pytest's path below).
-known-first-party = ["verif", "memscheduler"]
+known-first-party = ["verif", "memscheduler", "perf"]
 
 [tool.pytest.ini_options]
 testpaths = ["verif/tests"]
@@ -24,4 +24,5 @@ markers = [
     "req(*ids): requirement IDs the test provides evidence for",
     "full: only in the Full tier (make test), not in make check",
     "sweep: one of many seeds of a random test; make coverage leaves these out",
+    "signoff: only in the Sign-off tier (make regress), not in make test",
 ]

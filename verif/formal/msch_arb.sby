@@ -2,7 +2,7 @@
 #
 # F-ARB: msch_arbiter proved by k-induction
 # with reduced passes (PASS_W = 6, so wrap-around is reached in a few
-# commits): ARB-1 to ARB-5, the selection rule and the state update,
+# commits): ARB-1 to ARB-5, the selection and the pass update,
 # for N = 4 and for N = 3 (a round-robin modulus that is not a power of two);
 # each checked for reachability.
 # Run with `make formal`, never from this folder: SBY would put its work

@@ -36,7 +36,11 @@ module msch_regulator
   output logic                   eligible,
   output logic [CNT_W-1:0]       outstanding,
   output logic signed [TB_W-1:0] tb_level,
-  output stall_e                 stall
+  output stall_e                 stall,
+  // The cause the head would wait for if it did not commit this cycle: the
+  // stall cause without the commit, for telemetry, which applies the commit
+  // after its input register and so keeps it off the selection path.
+  output stall_e                 wait_cause
 );
 
   localparam logic [CNT_W-1:0] MAX = CNT_W'(MAX_OUTSTANDING);
@@ -157,30 +161,49 @@ module msch_regulator
   // bits: T + RATE < 2^24 + 2^16, CAP − RATE > −2^16, and min(·, CAP) − bytes
   // ≥ −BYTES_MAX.
   //
-  // Arranged for timing: the clamp test T + rate < CAP is made as
-  // T < CAP − rate, beside the addition rather than after it. The commit
-  // arrives late in the cycle (through the arbiter), so it only selects
-  // between finished values.
-  logic signed [TB_W-1:0] t_q, t_cap, t_rate, t_room, t_refilled, t_kept, t_charged;
-  logic                   t_below_cap;
+  // Arranged for timing (NFR-7). Every value starts from registers: T, the
+  // configuration, the tick and the head's size in bytes, which the queue
+  // stores with the request. The clamp test is the comparison of the refilled
+  // level with CAP, and the charged level is formed for both of its outcomes,
+  // so the test only selects; so does the commit, which arrives last (through
+  // the arbiter). With the ranges above nothing overflows, so
+  //   T + rate < CAP       is  T < CAP − rate,
+  //   T + rate − bytes > 0 is  T + rate > bytes,
+  //   CAP − bytes > 0      is  CAP > bytes.
+  // t_pos_q = (T > 0) is kept beside T, from the same candidates, so no wide
+  // test follows the commit or precedes the eligibility.
+  logic signed [TB_W-1:0] t_q, t_cap, t_rate, t_bytes, t_kept, t_charged;
+  (* keep *) logic signed [TB_W-1:0] t_refilled;
+  logic                   t_below_cap, t_pos_q, t_pos_kept, t_pos_charged;
+
+  function automatic logic positive(input logic signed [TB_W-1:0] t);
+    return !t[TB_W-1] && (t != '0);
+  endfunction
 
   assign t_cap       = $signed({{(TB_W - 24){1'b0}}, cfg.tb_cap});
   assign t_rate      = $signed({{(TB_W - 16){1'b0}}, tick ? cfg.tb_rate : 16'd0});
-  assign t_room      = t_cap - t_rate;
-  assign t_below_cap = (t_q < t_room);
+  assign t_bytes     = $signed({{(TB_W - BYTES_W){1'b0}}, head_bytes});
   assign t_refilled  = t_q + t_rate;
+  assign t_below_cap = (t_refilled < t_cap);
   assign t_kept      = t_below_cap ? t_refilled : t_cap;
-  assign t_charged   = t_kept - $signed({{(TB_W - BYTES_W){1'b0}}, head_bytes});
+  assign t_charged   = t_below_cap ? t_refilled - t_bytes : t_cap - t_bytes;
+  assign t_pos_kept    = t_below_cap ? positive(t_refilled) : positive(t_cap);
+  assign t_pos_charged = t_below_cap ? (t_refilled > t_bytes) : (t_cap > t_bytes);
 
   always_ff @(posedge aclk) begin
     if (!aresetn) begin
-      t_q <= '0;
+      t_q     <= '0;
+      t_pos_q <= 1'b0;
+    end else if (!cfg.tb_en) begin
+      t_q     <= t_cap;
+      t_pos_q <= positive(t_cap);
     end else begin
-      t_q <= !cfg.tb_en ? t_cap : (commit ? t_charged : t_kept);
+      t_q     <= commit ? t_charged : t_kept;
+      t_pos_q <= commit ? t_pos_charged : t_pos_kept;
     end
   end
 
-  assign ok_tb = !cfg.tb_en || (!t_q[TB_W-1] && t_q != '0);
+  assign ok_tb = !cfg.tb_en || t_pos_q;
 
   // -------------------------------------------------------------------------
   // Eligibility and stall cause
@@ -189,13 +212,14 @@ module msch_regulator
   assign eligible = head_valid && ok_out && ok_slot && ok_tb && ok_gate;
 
   always_comb begin
-    if (!head_valid || commit)    stall = STALL_NONE;
-    else if (!can_commit)         stall = STALL_DOWN;
-    else if (!ok_out || !ok_slot) stall = STALL_LIMIT;
-    else if (!ok_tb)              stall = STALL_BUDGET;
-    else if (!ok_gate)            stall = STALL_WDATA;
-    else                          stall = STALL_ARB;
+    if (!head_valid)              wait_cause = STALL_NONE;
+    else if (!can_commit)         wait_cause = STALL_DOWN;
+    else if (!ok_out || !ok_slot) wait_cause = STALL_LIMIT;
+    else if (!ok_tb)              wait_cause = STALL_BUDGET;
+    else if (!ok_gate)            wait_cause = STALL_WDATA;
+    else                          wait_cause = STALL_ARB;
   end
+  assign stall = commit ? STALL_NONE : wait_cause;
 
   assign outstanding = o_q;
   assign tb_level    = t_q;
@@ -207,6 +231,7 @@ module msch_regulator
       a_reg_commit_elig: assert (!commit || eligible);
       a_reg_done_owed:   assert (!done || o_q != '0);
       a_reg_t_floor:     assert (32'(t_q) >= -(32'sd1 <<< (BYTES_W - 1)));
+      a_reg_t_pos:       assert (t_pos_q == positive(t_q));
     end
   end
 `endif

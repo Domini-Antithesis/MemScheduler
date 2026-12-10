@@ -1,0 +1,51 @@
+# Copyright (c) 2026 The MemScheduler authors
+#
+# P3: four saturating managers with weights 8:4:2:1. Weights
+# act where requests wait for MemScheduler's decision, so the downstream
+# accepts few requests (a shallow queue): a deep one takes the backlog and
+# serves it in its own order. Reads only, 32 kept open, so that every
+# manager stays backlogged; cut-through R as well, where no read-buffer
+# credit can make a head ineligible.
+
+id = "P3"
+title = "Four saturating managers, weights 8:4:2:1"
+question = "Do shares follow weights?"
+metric = "Achieved against configured share; Jain index of weight-normalised throughput"
+config = "CFG-DEF"
+warmup = 10000
+window = 200000
+seeds = [1, 2, 3, 4, 5]
+
+[downstream]
+name = "dram-like, shallow queue"
+queue_depth = 2
+service_rate = 0.75
+base_latency = 30
+write_ack_latency = 10
+rw_turnaround = 8
+batch_beats = 64
+blackout_period = 1560
+blackout_length = 70
+reorder_window = 1
+
+[defaults]
+reads = 1.0
+lengths = [3, 15]
+open = 32
+arrival = "saturate"
+ids = [0, 1, 2, 3]
+
+[[variant]]
+name = "B1"
+base = "B1"
+
+[[variant]]
+name = "B2"
+base = "B2"
+weights = [8, 4, 2, 1]
+
+[[variant]]
+name = "B2 cut-through"
+base = "B2"
+weights = [8, 4, 2, 1]
+parameters = { R_BUF_DEPTH = 0 }

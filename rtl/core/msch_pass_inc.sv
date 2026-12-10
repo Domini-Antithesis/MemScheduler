@@ -1,7 +1,8 @@
 // Copyright (c) 2026 The MemScheduler authors
 //
 // msch_pass_inc: the pass increment of one head request, cost × stride,
-// with a stride of 0 behaving as 1. A byte cost is beats ×
+// with a stride of 0 behaving as 1. The head's beat count, AxLEN
+// + 1, comes with it from the queue. A byte cost is beats ×
 // 2^size, so every unit needs only the 9 × 8-bit product beats × stride (or
 // the stride alone), shifted left by AxSIZE for byte cost.
 //
@@ -25,7 +26,7 @@ module msch_pass_inc
 ) (
   input  logic [1:0]            unit,     // CTRL.RD_COST or CTRL.WR_COST
   input  logic [7:0]            stride,   // MGR_STRIDE.STRIDE
-  input  logic [AXI_LEN_W-1:0]  len,
+  input  logic [BEATS_W-1:0]    beats,    // AxLEN + 1
   input  logic [AXI_SIZE_W-1:0] size,
   output logic [INC_W-1:0]      inc
 );
@@ -37,7 +38,7 @@ module msch_pass_inc
   logic [16:0]        product;
 
   assign stride_eff = (stride == '0) ? 8'd1 : stride;
-  assign base       = (unit == COST_REQUEST) ? BEATS_W'(1) : BEATS_W'(len) + 1'b1;
+  assign base       = (unit == COST_REQUEST) ? BEATS_W'(1) : beats;
 
   always_comb begin
     for (int unsigned b = 0; b < 8; b++) begin

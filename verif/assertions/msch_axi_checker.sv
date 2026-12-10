@@ -16,7 +16,7 @@ module msch_axi_checker
   // are waiting for their address. Exceeding it raises CHK-1.
   parameter int unsigned MAX_OUTSTANDING = 16,
   // 1 if the design under test drives the manager side of this port. Used
-  // only by the assertions, so unused in the self-test build.
+  // only by the assertions, so unused in the self-test build (W-3).
   /* verilator lint_off UNUSEDPARAM */
   parameter bit          DUT_IS_MANAGER  = 1'b0
   /* verilator lint_on UNUSEDPARAM */

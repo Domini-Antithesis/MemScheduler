@@ -2,7 +2,7 @@
 #
 # T-DM-1 and T-DM-2: self-test of the downstream model (verif/tb/models) and
 # its agent (verif/tb/agents). T-DM-1 covers the core profiles, T-DM-2 the
-# advanced behaviours: reordering, interleaving, AWREADY after WVALID and errors.
+# stress behaviours: reordering, interleaving, AWREADY after WVALID and errors.
 #   1. Without a simulator: burst address arithmetic and the sparse memory
 #      against cases worked out by hand from the AXI4 burst rules, and the
 #      model's cycle-by-cycle timing, data, early write data and limits.
@@ -10,7 +10,7 @@
 #      writes and reads back through the model. The data must match, the
 #      model's memory must hold what was written, the protocol checker on the
 #      port must stay silent, and the profile's latencies, back-pressure and
-#      limits, and each advanced behaviour, must be visible in what the model
+#      limits, and each stress behaviour, must be visible in what the model
 #      observed. Under the error profile, a write answered with an error must
 #      leave the memory unchanged.
 # Requirements: NFR-10
@@ -29,11 +29,11 @@ from cocotbext.axi import AxiBus, AxiMaster
 from verif.tb import checker, runner, sim
 from verif.tb.agents.downstream import DownstreamAgent
 from verif.tb.models.downstream import (
-    ADVANCED_PROFILES,
     CORE_PROFILES,
     EXOKAY,
     FIXED,
     INCR,
+    M2_PROFILES,
     OKAY,
     PROFILES,
     SLVERR,
@@ -282,12 +282,12 @@ def test_exclusive_responses(exclusive: bool) -> None:
 # ---------------------------------------------------------------------------
 # 2. The model on a port, under every profile of the selected set
 
-PROFILE_SET_ENV = "MSCH_DM_PROFILES"  # T-DM-1: core profiles; T-DM-2: the advanced ones
+PROFILE_SET_ENV = "MSCH_DM_PROFILES"  # T-DM-1: core profiles; T-DM-2: the stress ones
 
 
 def selected_profiles() -> list[str]:
     test_id = os.environ.get(PROFILE_SET_ENV, "T-DM-1")
-    return list(CORE_PROFILES if test_id == "T-DM-1" else ADVANCED_PROFILES)
+    return list(CORE_PROFILES if test_id == "T-DM-1" else M2_PROFILES)
 
 
 @cocotb.test(timeout_time=2, timeout_unit="ms")

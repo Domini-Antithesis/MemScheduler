@@ -25,6 +25,7 @@ import cocotb
 import pytest
 
 from memscheduler import regs
+from verif.configs import CONFIGS, DEFAULTS
 from verif.tb import top
 from verif.tb.models.downstream import AW_AFTER_W, INCR, REORDER
 from verif.tb.models.upstream import Transaction
@@ -44,10 +45,12 @@ async def serial_writes(
     length: int,
     **timing: int,
 ) -> list[Transaction]:
-    """WRITES full-width INCR writes of `length` + 1 beats on manager `i`, one
-    at a time with `timing`, each read back and checked."""
+    """WRITES INCR writes of `length` + 1 beats on manager `i`, one at a time
+    with `timing`, each read back and checked. Full width, or the widest beat
+    that keeps the burst inside 4 KiB (AXI's boundary rule): 256 beats of a
+    512-bit bus would cross it."""
     agent = bench.agents[i]
-    size = bench.bus_bytes.bit_length() - 1
+    size = min(bench.bus_bytes.bit_length() - 1, (0x1000 // (length + 1)).bit_length() - 1)
     ids = 1 << bench.s_id_width
     writes = []
     for k in range(WRITES):
@@ -92,7 +95,10 @@ async def w_1_data_before_address(dut: Any, lead: int | str) -> None:
     for write in writes:
         assert write.accepted is not None and write.w_first is not None
         assert write.accepted - write.w_first >= cycles, "the data did not lead the address"
-    if lead == "fill":
+    # A burst longer than the W FIFO fills it and holds WREADY low. Where the
+    # FIFO holds 256 beats (CFG-MAX), no AXI burst is longer: the 256-beat
+    # burst fills it exactly, and WREADY need not fall.
+    if lead == "fill" and length + 1 > bench.cfg["W_FIFO_DEPTH"]:
         stalled = [i for i, m in enumerate(bench.managers) if m.stalls["w"]]
         assert stalled == list(range(bench.n)), f"WREADY never fell for managers {stalled}"
 
@@ -148,6 +154,8 @@ async def w_5_awready_after_wvalid(dut: Any) -> None:
 # WLAST per beat of a 4-beat burst: correct, early, missing, on every beat,
 # on alternate beats.
 WLAST_PATTERNS = [(0, 0, 0, 1), (1, 0, 0, 0), (0, 0, 0, 0), (1, 1, 1, 1), (0, 1, 0, 1)]
+# Faults on the last beat with every other manager writing at once.
+ROUNDS_W_6 = 8
 
 
 @cocotb.test(timeout_time=3, timeout_unit="ms")
@@ -160,13 +168,17 @@ async def w_6_wrong_wlast(dut: Any) -> None:
     size = bench.bus_bytes.bit_length() - 1
     faults = 0
 
+    # The last manager sends the faults, so that ERR_INFO must name a manager
+    # other than 0.
+    faulty = bench.n - 1
+
     async def faulty_manager() -> None:
         nonlocal faults
-        agent = bench.agents[0]
+        agent = bench.agents[faulty]
         for k in range(3 * len(WLAST_PATTERNS)):
             wlast = WLAST_PATTERNS[k % len(WLAST_PATTERNS)]
             faults += sum(flag != (beat == 3) for beat, flag in enumerate(wlast))
-            address = bench.region(0) + k * 0x1000
+            address = bench.region(faulty) + k * 0x1000
             write = make_write(rng, 0, address, 3, size, INCR, bench.bus_bytes)
             write.wlast = wlast
             await agent.transact(write)
@@ -176,18 +188,48 @@ async def w_6_wrong_wlast(dut: Any) -> None:
             assert read.ok and not reference.mismatches(read), reference.mismatches(read)
 
     task = cocotb.start_soon(faulty_manager())
-    await others.run(per_manager=40, managers=list(range(1, bench.n)))
+    await others.run(per_manager=40, managers=list(range(faulty)))
     await task
     await bench.drain()
-    assert bench.scoreboard.counts[0].wlast_faults == faults
-    assert all(c.wlast_faults == 0 for c in bench.scoreboard.counts[1:])
+    assert bench.scoreboard.counts[faulty].wlast_faults == faults
+    assert all(c.wlast_faults == 0 for c in bench.scoreboard.counts[:faulty])
     assert others.reads_checked > 0
-    # The fault is reported (FR-21): only WLAST_MISMATCH, first seen on manager 0.
+    # The fault is reported (FR-21): only WLAST_MISMATCH, on the faulty manager.
     status = await bench.csr.read("err_status")
     assert status == regs.GLOBAL["err_status"].field("wlast_mismatch").mask, f"0x{status:02X}"
     info = regs.GLOBAL["err_info"]
-    expected = sum(info.field(f).put(v) for f, v in (("err_type", 4), ("mgr", 0), ("valid", 1)))
+    fields = (("err_type", 4), ("mgr", faulty), ("valid", 1))
+    expected = sum(info.field(f).put(v) for f, v in fields)
     assert await bench.csr.read("err_info") == expected
+
+    # ERR_INFO names the faulty manager even when the W channel passes to
+    # another manager in the cycle after the fault: WLAST missing on the last
+    # beat, with a write of every other manager issued at the same time.
+    mismatch = regs.GLOBAL["err_status"].field("wlast_mismatch").mask
+    for k in range(ROUNDS_W_6):
+        await bench.csr.write("err_status", mismatch)  # write 1 to clear
+        assert await bench.csr.read("err_status") == 0
+        offset = 0x10000 + k * 0x1000
+        write = make_write(rng, 0, bench.region(faulty) + offset, 3, size, INCR, bench.bus_bytes)
+        write.wlast = (0, 0, 0, 0)
+        faults += 1
+        writes = [write] + [
+            make_write(rng, 0, bench.region(m) + offset, 3, size, INCR, bench.bus_bytes)
+            for m in range(faulty)
+        ]
+        tasks = [
+            cocotb.start_soon(bench.agents[m].transact(w))
+            for m, w in zip([faulty, *range(faulty)], writes, strict=True)
+        ]
+        for task in tasks:
+            await task
+        assert all(w.ok for w in writes), [w.bresp for w in writes]
+        status = await bench.csr.read("err_status")
+        assert status == mismatch, f"round {k}: ERR_STATUS 0x{status:02X}"
+        got = await bench.csr.read("err_info")
+        assert got == expected, f"round {k}: ERR_INFO 0x{got:08X}, expected 0x{expected:08X}"
+    await bench.drain()
+    assert bench.scoreboard.counts[faulty].wlast_faults == faults
 
 
 @pytest.mark.req("FR-5")
@@ -223,4 +265,7 @@ def test_t_w_5_awready_after_wvalid(config: str) -> None:
 @pytest.mark.req("FR-7", "FR-21")
 @pytest.mark.parametrize("config", top.configs())
 def test_t_w_6_wrong_wlast(config: str) -> None:
-    top.run(MODULE, "w_6_wrong_wlast", config, parameters={"UNCHECKED_MANAGERS": 1})
+    # The last manager sends wrong WLASTs: its protocol checker is left out.
+    params = {**DEFAULTS, **CONFIGS[config.partition(top.SEED_SUFFIX)[0]]}
+    last = params["NUM_MANAGERS"] - 1
+    top.run(MODULE, "w_6_wrong_wlast", config, parameters={"UNCHECKED_MANAGERS": 1 << last})

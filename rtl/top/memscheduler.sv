@@ -189,8 +189,9 @@ module memscheduler
   mgr_status_t [N-1:0]   mgr_status;
   err_events_t           err;
   logic                  idle;
-  logic                  tel_snapshot, tel_clear;
-  logic [N-1:0][1:0][TEL_COUNTERS-1:0][COUNTER_WIDTH-1:0] tel_cnt;
+  logic                  tel_snapshot, tel_clear, tel_busy, tel_rd_en;
+  logic [tel_index_width(N)-1:0]                          tel_rd_index;
+  logic [COUNTER_WIDTH-1:0]                               tel_rd_data;
   logic [N-1:0][1:0][HEAD_WAIT_W-1:0]                     tel_wait_max;
   logic [COUNTER_WIDTH-1:0]                               tel_cycles, tel_w_hol;
 
@@ -208,7 +209,8 @@ module memscheduler
     .s_axil_araddr, .s_axil_arprot, .s_axil_arvalid, .s_axil_arready,
     .s_axil_rdata, .s_axil_rresp, .s_axil_rvalid, .s_axil_rready,
     .irq, .glb_cfg, .mgr_cfg, .mgr_status, .idle, .err,
-    .tel_snapshot, .tel_clear, .tel_cnt, .tel_wait_max, .tel_cycles, .tel_w_hol
+    .tel_snapshot, .tel_clear, .tel_busy, .tel_rd_en, .tel_rd_index, .tel_rd_data,
+    .tel_wait_max, .tel_cycles, .tel_w_hol
   );
 
   msch_core #(
@@ -234,7 +236,8 @@ module memscheduler
     .m_axi_arcache, .m_axi_arprot, .m_axi_arqos, .m_axi_arvalid, .m_axi_arready,
     .m_axi_rid, .m_axi_rdata, .m_axi_rresp, .m_axi_rlast, .m_axi_rvalid, .m_axi_rready,
     .glb_cfg, .mgr_cfg, .mgr_status, .idle, .err,
-    .tel_snapshot, .tel_clear, .tel_cnt, .tel_wait_max, .tel_cycles, .tel_w_hol
+    .tel_snapshot, .tel_clear, .tel_busy, .tel_rd_en, .tel_rd_index, .tel_rd_data,
+    .tel_wait_max, .tel_cycles, .tel_w_hol
   );
 
 endmodule

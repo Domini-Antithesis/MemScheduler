@@ -1,0 +1,63 @@
+# Copyright (c) 2026 The MemScheduler authors
+#
+# F-TOP: the whole MemScheduler with 2
+# managers, 32-bit data, 1-bit IDs and depth 2, checked by BMC in both R
+# modes: every port obeys AXI when its environment does, and with a fair
+# environment it makes a handshake within BOUND cycles whenever work is open
+# (msch_top_formal.sv). The bmc_* tasks reach depth 14 in a few minutes each
+# and run in every Full tier; the deep_* tasks reach depth 16, hours each, and
+# run only with FORMAL_DEEP=1 (sign-off). Each solver step costs two to four
+# times the one before, so depth 24, the first plan, is out of reach. The
+# cover tasks (F-COVER at the top level) show that the interesting states are
+# reached, so that the checks are not vacuous.
+# Run with `make formal`, never from this folder: SBY would put its work
+# directories here.
+
+[tasks]
+bmc_buffered bmc buffered
+bmc_cut bmc cut
+cover_buffered cover buffered
+cover_cut cover cut
+deep_buffered deep buffered
+deep_cut deep cut
+
+[options]
+bmc: mode bmc
+bmc: depth 14
+deep: mode bmc
+deep: depth 16
+cover: mode cover
+cover: depth 16
+
+[engines]
+# Bitwuzla through SMT. Measured on this design: it finished depth 14 in
+# minutes, where ABC's bmc3 had not after 17, and Yices ran two steps behind.
+smtbmc bitwuzla
+
+[script]
+plugin -i slang
+buffered: read_slang -D MSCH_ASSERTIONS -D MSCH_FORMAL -G R_BUF_DEPTH=2 msch_pkg.sv msch_regs_pkg.sv msch_fifo.sv msch_ingress.sv msch_wdata_buf.sv msch_regulator.sv msch_arbiter.sv msch_pass_inc.sv msch_telemetry.sv msch_issue.sv msch_wmux.sv msch_rresp.sv msch_bresp.sv msch_core.sv msch_regs.sv msch_csr.sv memscheduler.sv msch_axi_checker.sv msch_top_formal.sv --top msch_top_formal
+cut: read_slang -D MSCH_ASSERTIONS -D MSCH_FORMAL -G R_BUF_DEPTH=0 msch_pkg.sv msch_regs_pkg.sv msch_fifo.sv msch_ingress.sv msch_wdata_buf.sv msch_regulator.sv msch_arbiter.sv msch_pass_inc.sv msch_telemetry.sv msch_issue.sv msch_wmux.sv msch_rresp.sv msch_bresp.sv msch_core.sv msch_regs.sv msch_csr.sv memscheduler.sv msch_axi_checker.sv msch_top_formal.sv --top msch_top_formal
+prep -top msch_top_formal
+
+# Paths are relative to the repository root, where tools/formal.sh runs SBY.
+[files]
+rtl/pkg/msch_pkg.sv
+rtl/csr/generated/msch_regs_pkg.sv
+rtl/common/msch_fifo.sv
+rtl/core/msch_ingress.sv
+rtl/core/msch_wdata_buf.sv
+rtl/core/msch_regulator.sv
+rtl/core/msch_arbiter.sv
+rtl/core/msch_pass_inc.sv
+rtl/core/msch_telemetry.sv
+rtl/core/msch_issue.sv
+rtl/core/msch_wmux.sv
+rtl/core/msch_rresp.sv
+rtl/core/msch_bresp.sv
+rtl/core/msch_core.sv
+rtl/csr/generated/msch_regs.sv
+rtl/csr/msch_csr.sv
+rtl/top/memscheduler.sv
+verif/assertions/msch_axi_checker.sv
+verif/formal/msch_top_formal.sv

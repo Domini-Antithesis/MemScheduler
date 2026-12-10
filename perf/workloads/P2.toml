@@ -1,0 +1,45 @@
+# Copyright (c) 2026 The MemScheduler authors
+#
+# P2: a CPU-like manager against three DMA managers.
+
+id = "P2"
+title = "One CPU-like manager against three DMA managers"
+question = "Does charging per beat fix the burst-size unfairness of round robin? What is the CPU's latency?"
+metric = "Bandwidth shares; CPU p99 read latency, B0 against B1"
+config = "CFG-DEF"
+warmup = 10000
+window = 200000
+seeds = [1, 2, 3, 4, 5]
+
+[downstream]
+name = "dram-like"
+queue_depth = 16
+service_rate = 0.75
+base_latency = 30
+write_ack_latency = 10
+rw_turnaround = 8
+batch_beats = 64
+blackout_period = 1560
+blackout_length = 70
+reorder_window = 1
+
+[defaults]
+reads = 0.5
+lengths = [63, 255]
+open = 4
+arrival = "saturate"
+ids = [0, 1]
+
+[[manager]]  # the CPU: short reads, two outstanding
+reads = 1.0
+lengths = [3]
+open = 2
+ids = [0]
+
+[[variant]]
+name = "B0"
+base = "B0"
+
+[[variant]]
+name = "B1"
+base = "B1"

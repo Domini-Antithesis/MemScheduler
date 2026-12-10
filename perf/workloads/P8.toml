@@ -1,0 +1,51 @@
+# Copyright (c) 2026 The MemScheduler authors
+#
+# P8: two managers alternate 2000 cycles active with 8000 and
+# with 18000 idle; the other two saturate. If idle time banked credit, the
+# manager idle longer would get more just after it returns.
+
+id = "P8"
+title = "A manager that comes and goes"
+question = "Can an idle manager bank credit?"
+metric = "Each returning manager's committed rate in its first 500 cycles against the rest of its active period, short against long idle"
+config = "CFG-DEF"
+warmup = 10000
+window = 200000
+seeds = [1, 2, 3, 4, 5]
+
+[downstream]
+name = "dram-like"
+queue_depth = 16
+service_rate = 0.75
+base_latency = 30
+write_ack_latency = 10
+rw_turnaround = 8
+batch_beats = 64
+blackout_period = 1560
+blackout_length = 70
+reorder_window = 1
+
+[defaults]
+reads = 0.5
+lengths = [3, 15]
+open = 8
+arrival = "saturate"
+ids = [0, 1, 2, 3]
+
+[[manager]]  # on and off, short idle
+arrival = "on_off"
+on_cycles = 2000
+off_cycles = 8000
+
+[[manager]]  # on and off, long idle
+arrival = "on_off"
+on_cycles = 2000
+off_cycles = 18000
+
+[[variant]]
+name = "B0"
+base = "B0"
+
+[[variant]]
+name = "B1"
+base = "B1"

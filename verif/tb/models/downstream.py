@@ -136,7 +136,7 @@ SLOW = Profile(
 )
 CORE_PROFILES = {profile.name: profile for profile in (IDEAL, STALLS, SLOW)}
 
-# The advanced behaviours, each with random latency spread so that the order of
+# The stress behaviours, each with random latency spread so that the order of
 # completion really changes.
 REORDER = Profile(
     "reorder", read_latency=4, write_latency=4, r_valid=0.7, b_valid=0.7, jitter=8, reorder=True
@@ -167,8 +167,8 @@ ADVERSARIAL = Profile(
     interleave=True,
     aw_after_w=True,
 )
-ADVANCED_PROFILES = {p.name: p for p in (REORDER, INTERLEAVE, AW_AFTER_W, ERRORS, ADVERSARIAL)}
-PROFILES = {**CORE_PROFILES, **ADVANCED_PROFILES}
+M2_PROFILES = {p.name: p for p in (REORDER, INTERLEAVE, AW_AFTER_W, ERRORS, ADVERSARIAL)}
+PROFILES = {**CORE_PROFILES, **M2_PROFILES}
 
 
 @dataclass

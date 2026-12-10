@@ -5,7 +5,7 @@
 // they happen, in the cycle they happen, and keeps 64-bit totals that never
 // wrap; the tests compare MemScheduler's snapshot registers with these,
 // modulo 2^COUNTER_WIDTH. A command (snapshot, clear) in cycle c divides the
-// events as the telemetry specification states: those of cycles before c are in the snapshot,
+// events as the register map states: those of cycles before c are in the snapshot,
 // those of cycle c onwards in the new interval.
 //
 // Written from the counter definitions, not from

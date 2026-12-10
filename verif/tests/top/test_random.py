@@ -17,14 +17,20 @@
 # names no manager; manager 0 sends wrong WLAST patterns. None may reach a
 # manager, the rest of the traffic must be unaffected, and ERR_STATUS must
 # show exactly the kinds of fault injected (FR-7, FR-21, FR-23).
+# Seeds: the Full tier runs 20 of each test on every configuration, plus every
+# seed pinned in verif/regressions/seeds.toml; the Quick tier runs T-RND-1's
+# first seed on CFG-DEF; the Sign-off tier (make regress) adds 63 more of each
+# on every configuration, 504 seed-runs.
 # Requirements: FR-2, FR-3, FR-4, FR-5, FR-6, FR-7, FR-8, FR-18, FR-21, FR-23
 
 from __future__ import annotations
 
 import os
 import random
+import tomllib
 from collections import Counter
 from dataclasses import replace
+from pathlib import Path
 from typing import Any
 
 import cocotb
@@ -43,6 +49,9 @@ MODULE = "verif.tests.top.test_random"
 TRANSACTIONS = int(os.environ.get("MSCH_RND_TRANSACTIONS", 20_000))  # per seed
 DRAIN_CYCLES = 100_000
 FULL_SEEDS = range(1, 21)  # the Full tier's 20 seeds; the Quick tier runs the first
+SIGNOFF_SEEDS = range(21, 84)  # the Sign-off tier's own seeds, at least 500 runs in all
+SIGNOFF_RUNS = 500  # the Sign-off tier's minimum
+PINNED_SEEDS = Path(__file__).resolve().parents[2] / "regressions" / "seeds.toml"
 
 
 def random_profile(rng: random.Random) -> Profile:
@@ -186,20 +195,44 @@ async def rnd_2_random_faults(dut: Any) -> None:
     await random_run(dut, faulty=True)
 
 
-def seeds(quick: bool = True) -> list[Any]:
-    """The Full tier's seeds; the Quick tier runs the first, if `quick`. All
-    but the first are a sweep, which make coverage leaves out."""
+def pinned(test_id: str, path: Path = PINNED_SEEDS) -> list[int]:
+    """The seeds pinned for `test_id` in verif/regressions/seeds.toml, each
+    entry checked, so that a mistyped entry fails collection instead of
+    silently running nothing."""
+    entries = tomllib.loads(path.read_text(encoding="utf-8")).get("seed", [])
+    found = []
+    for entry in entries:
+        if set(entry) != {"test", "seed", "defect", "found"}:
+            raise ValueError(f"{path.name}: entry {entry} needs test, seed, defect and found")
+        if entry["test"] not in ("T-RND-1", "T-RND-2"):
+            raise ValueError(f"{path.name}: unknown test {entry['test']!r}")
+        if not isinstance(entry["seed"], int) or entry["seed"] < 1:
+            raise ValueError(f"{path.name}: seed {entry['seed']!r} is not a positive integer")
+        if entry["test"] == test_id and entry["seed"] not in found:
+            found.append(entry["seed"])
+    return found
+
+
+def seeds(test_id: str, quick: bool = True) -> list[Any]:
+    """The Full tier's seeds, then the seeds pinned for `test_id`, then the
+    Sign-off tier's own; the Quick tier runs the first, if `quick`. All but the
+    first are a sweep, which make coverage leaves out. A pinned seed stays in
+    the Full tier even where it is also a sign-off seed."""
     params: list[Any] = []
-    for seed in FULL_SEEDS:
+    extra = [s for s in pinned(test_id) if s not in FULL_SEEDS]
+    signoff = [s for s in SIGNOFF_SEEDS if s not in extra]
+    for seed in [*FULL_SEEDS, *extra, *signoff]:
         marks = [] if seed == 1 and quick else [pytest.mark.full]
         if seed > 1:
             marks.append(pytest.mark.sweep)
+        if seed in signoff:
+            marks.append(pytest.mark.signoff)
         params.append(pytest.param(seed, marks=marks) if marks else seed)
     return params
 
 
 @pytest.mark.req("FR-2", "FR-3", "FR-4", "FR-5", "FR-6", "FR-8", "FR-18")
-@pytest.mark.parametrize("seed", seeds())
+@pytest.mark.parametrize("seed", seeds("T-RND-1"))
 @pytest.mark.parametrize("config", top.configs(second_seed=False))
 def test_t_rnd_1_random_traffic(config: str, seed: int) -> None:
     top.run(MODULE, "rnd_1_random_traffic", config, seed=seed)
@@ -211,7 +244,51 @@ FAULTY = {"UNCHECKED_DOWNSTREAM": 1, "UNCHECKED_MANAGERS": 1}
 
 
 @pytest.mark.req("FR-7", "FR-21", "FR-23")
-@pytest.mark.parametrize("seed", seeds(quick=False))
+@pytest.mark.parametrize("seed", seeds("T-RND-2", quick=False))
 @pytest.mark.parametrize("config", top.configs(second_seed=False))
 def test_t_rnd_2_random_faults(config: str, seed: int) -> None:
     top.run(MODULE, "rnd_2_random_faults", config, seed=seed, parameters=FAULTY)
+
+
+def test_signoff_seed_runs() -> None:
+    """The Sign-off tier's own seeds of T-RND-1 and T-RND-2 on every
+    configuration make at least the 500 seed-runs it requires, apart
+    from the Full tier's. Without a simulator."""
+    assert not set(SIGNOFF_SEEDS) & set(FULL_SEEDS)
+    runs = 0
+    for test_id, quick in (("T-RND-1", True), ("T-RND-2", False)):
+        own = [
+            p
+            for p in seeds(test_id, quick)
+            if not isinstance(p, int) and any(m.name == "signoff" for m in p.marks)
+        ]
+        assert all(any(m.name == "full" for m in p.marks) for p in own)
+        runs += len(own) * len(top.configs(second_seed=False))
+    assert runs >= SIGNOFF_RUNS, runs
+
+
+@pytest.mark.req("NFR-11")
+def test_pinned_seeds_file(tmp_path: Path) -> None:
+    """The pinned-seed list parses, and a malformed entry stops collection
+    instead of silently pinning nothing. Without a simulator."""
+    assert all(isinstance(s, int) and s >= 1 for s in pinned("T-RND-1") + pinned("T-RND-2"))
+    good = tmp_path / "seeds.toml"
+    good.write_text(
+        '[[seed]]\ntest = "T-RND-2"\nseed = 77\ndefect = "example"\nfound = "CFG-MIN"\n'
+        '[[seed]]\ntest = "T-RND-2"\nseed = 77\ndefect = "example"\nfound = "CFG-MAX"\n'
+        '[[seed]]\ntest = "T-RND-1"\nseed = 3\ndefect = "example"\nfound = "CFG-DEF"\n',
+        encoding="utf-8",
+    )
+    assert pinned("T-RND-2", good) == [77]
+    assert pinned("T-RND-1", good) == [3]
+    bad_entries = (
+        'test = "T-RND-1"\nseed = 5\ndefect = "example"\n',
+        'test = "T-RND-3"\nseed = 5\ndefect = "example"\nfound = "CFG-DEF"\n',
+        'test = "T-RND-1"\nseed = 0\ndefect = "example"\nfound = "CFG-DEF"\n',
+        'test = "T-RND-1"\nseed = "5"\ndefect = "example"\nfound = "CFG-DEF"\n',
+    )
+    for body in bad_entries:
+        bad = tmp_path / "bad.toml"
+        bad.write_text("[[seed]]\n" + body, encoding="utf-8")
+        with pytest.raises(ValueError):
+            pinned("T-RND-1", bad)

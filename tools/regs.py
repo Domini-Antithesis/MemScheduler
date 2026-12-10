@@ -104,6 +104,9 @@ def rtl_files(top: AddrmapNode) -> dict[Path, str]:
             address_width=ADDR_WIDTH,
             default_reset_activelow=True,  # aresetn, synchronous
             default_reset_async=False,
+            # One more cycle of read latency splits the readback multiplexer,
+            # which with the telemetry counters limited Fmax (NFR-7).
+            retime_read_fanin=True,
         )
         banner = header(
             [

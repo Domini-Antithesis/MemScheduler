@@ -32,7 +32,10 @@ COUNTERS = (
 )
 DIRECTIONS = ("rd", "wr")  # DIR_RD, DIR_WR
 WORD_64 = (1 << 64) - 1
-SETTLE_CYCLES = 4  # from the CMD write's response until the snapshot is stable
+# From the CMD write's response until the command has reached telemetry; a
+# counter read made earlier would also be correct, because the design holds
+# it until the snapshot is written.
+SETTLE_CYCLES = 4
 
 
 class TelemetryError(AssertionError):

@@ -1,8 +1,8 @@
 `verilator_config
 // Copyright (c) 2026 The MemScheduler authors
 //
-// Lint waivers for generated code, which is never edited by hand.
-// Each rule is waived for the named file only.
+// Lint waivers for generated code, which is never edited by hand
+// (rtl/lint_waivers.md, W-6). Each rule is waived for the named file only.
 // Given to the simulator and linter next to rtl/filelist.f, which other
 // tools also read.
 

@@ -1,7 +1,7 @@
 // Copyright (c) 2026 The MemScheduler authors
 //
 // tb_msch_arbiter: msch_arbiter for T-U-2, with its per-manager inputs as
-// flat vectors, its pass and virtual-time registers brought out for the
+// flat vectors, its offset registers brought out for the
 // state comparison, and clock and reset owned by the bench (see
 // tb_memscheduler.sv for why they are variables, not ports).
 // Requirements: FR-14, FR-15, FR-16, NFR-5
@@ -16,8 +16,7 @@ module tb_msch_arbiter #(
   input  logic [N*INC_W-1:0]  inc,
   input  logic                can_commit,
   output logic [N-1:0]        grant,
-  output logic [N*PASS_W-1:0] pass_q,
-  output logic [4*PASS_W-1:0] vtime_q
+  output logic [N*INC_W-1:0]  off_q
 );
 
   logic aclk    = 1'b0;
@@ -33,7 +32,6 @@ module tb_msch_arbiter #(
     .aclk, .aresetn, .eligible, .level(level_a), .inc(inc_a), .can_commit, .grant
   );
 
-  assign pass_q  = u_dut.p_q;
-  assign vtime_q = u_dut.v_q;
+  assign off_q = u_dut.off;
 
 endmodule

@@ -1,6 +1,6 @@
 # Copyright (c) 2026 The MemScheduler authors
 #
-# Arbitration and configuration under traffic, on the project's own
+# Arbitration and configuration under traffic, on the own
 # manager models. Every test runs the ArbitrationObserver: in every cycle it
 # reads each direction's eligibility, can-commit and grant, the heads'
 # AxLEN and AxSIZE and the configuration from the core, steps the reference
@@ -17,10 +17,13 @@
 #            spell in which all managers stay eligible, service is exactly
 #            cyclic in index order after the first round.
 #   T-ARB-4  Manager 0 at level 3 and manager 1 at level 0 both saturate
-#            reads. Uncapped, level 0 gets nothing while level 3 is eligible.
-#            With a token bucket on manager 0 set by the helper library,
-#            manager 0 is held to the bucket's rate and manager 1 receives
-#            the rest of the commit capacity (FR-14, FR-10).
+#            reads. Uncapped, level 0 gets nothing while level 3 is eligible,
+#            and, with telemetry, manager 0 never waits on arbitration; level
+#            3 takes at least 85 % of the commits (it may wait on its own R
+#            credits where the read buffer is small). With a token bucket on
+#            manager 0 set by the helper library, manager 0 is held to the
+#            bucket's rate and manager 1 receives the rest of the commit
+#            capacity (FR-14, FR-10).
 #   T-CTL-3  Random writes to every configuration register that changes
 #            behaviour (levels, strides, cost units, outstanding caps, token
 #            buckets, refill period, write gating, admission) during random
@@ -41,7 +44,7 @@ from cocotb.task import Task
 from cocotb.triggers import ClockCycles, FallingEdge, ReadOnly
 
 from memscheduler import helpers
-from verif.tb import sim, top
+from verif.tb import sim, telemetry, top
 from verif.tb.models.arbiter import Arbiter, pass_inc, pass_width
 from verif.tb.models.downstream import INCR, Profile
 from verif.tb.monitors.axi import Handshake, PortMonitor, Request
@@ -388,14 +391,26 @@ async def arb_4_priority_and_cap(dut: Any) -> None:
     request_bytes = 2 * bench.bus_bytes
     # Manager 0 takes all the capacity in the first phase and its share in
     # the second; manager 1 at most all of it in the second. 20 % spare.
-    for k in range(int(1.2 * PHASE * CAPACITY * (1 + CAPPED_SHARE))):
+    submitted0 = int(1.2 * PHASE * CAPACITY * (1 + CAPPED_SHARE))
+    for k in range(submitted0):
         submit(bench, rng, 0, False, 1, size, k)
     for k in range(int(1.2 * PHASE * CAPACITY)):
         submit(bench, rng, 1, False, 1, size, k)
 
-    # Uncapped: level 0 starves.
+    # Uncapped: level 0 starves. Telemetry, cleared now and read at the end
+    # of the phase, shows whether manager 0 ever waited on arbitration.
+    with_telemetry = bool(bench.cfg["TELEMETRY_EN"])
+    if with_telemetry:
+        await telemetry.take(dut, csr, clear=True)
     await ClockCycles(dut.aclk, PHASE)
     start = len(observer.history["ar"])
+    if with_telemetry:
+        await telemetry.take(dut, csr)
+        # Manager 0's read STALL_ARB only. The whole snapshot takes thousands
+        # of cycles to read with 16 managers, and manager 0, still uncapped,
+        # would use up its requests in them.
+        low = await csr.read("rd_stall_arb_lo", 0)
+        level3_stall_arb = (await csr.read("rd_stall_arb_hi", 0)) << 32 | low
 
     # Capped with the helper library: CAPPED_SHARE of the capacity, in bytes
     # per second at the bench clock.
@@ -418,9 +433,21 @@ async def arb_4_priority_and_cap(dut: Any) -> None:
     starved = [g for mask, g in uncapped if g == 1 and mask & 1]
     level0 = sum(1 for _, g in uncapped if g == 1)
     level3 = sum(1 for _, g in uncapped if g == 0)
+    # FR-14 exactly: level 0 commits only in cycles where level 3 is not
+    # eligible, which happens when manager 0 waits on its own limits (its R
+    # credits on a small read buffer, CFG-NPOT), never on arbitration.
     assert not starved, "level 0 was served while level 3 was eligible"
-    assert level0 <= 0.02 * (level0 + level3), f"level 0 got {level0} of {level0 + level3}"
+    if with_telemetry:
+        assert level3_stall_arb == 0, (
+            f"manager 0 at level 3 waited {level3_stall_arb} cycles on arbitration"
+        )
+    # The phase really contended: level 3 had nearly all the commits.
+    assert level3 >= 0.85 * (level0 + level3), f"level 3 got only {level3} of {level0 + level3}"
 
+    # The capped phase is meaningful only if manager 0 still had requests
+    # waiting at its end.
+    granted0 = sum(1 for _, g in observer.history["ar"][:end] if g == 0)
+    assert granted0 < submitted0, "manager 0 ran out of requests before the capped phase ended"
     capped = observer.history["ar"][settle + 500 : end]  # past the initial burst of CAP
     cycles = len(capped)
     rate0 = sum(1 for _, g in capped if g == 0) / cycles

@@ -1,0 +1,14 @@
+# Copyright (c) 2026 The MemScheduler authors
+#
+# Pinned seeds of the random tests. A seed that once failed is
+# added here with the failure it found, and from then on runs in every Full
+# tier on every configuration, besides the tier's own seeds
+# (verif/tests/top/test_random.py). Entries are never removed.
+#
+#   [[seed]]
+#   test   = "T-RND-1"        # T-RND-1 or T-RND-2
+#   seed   = 123456789        # a positive integer
+#   defect = "lost W beat"    # a short name for the failure
+#   found  = "CFG-NPOT"       # the configuration it failed on
+#
+# No random seed has failed yet.

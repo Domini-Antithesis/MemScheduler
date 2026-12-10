@@ -61,7 +61,7 @@ module msch_regulator_formal
   logic                   eligible;
   logic [CNT_W-1:0]       outstanding;
   logic signed [TB_W-1:0] tb_level;
-  stall_e                 stall;
+  stall_e                 stall, wait_cause;
 
   assign cfg = '{limit: cfg_limit, tb_en: cfg_tb_en, tb_rate: cfg_tb_rate, tb_cap: cfg_tb_cap};
 
@@ -69,7 +69,8 @@ module msch_regulator_formal
     .WRITE(WRITE), .MAX_OUTSTANDING(MAX_OUTSTANDING), .R_BUF_DEPTH(R_BUF_DEPTH), .BYTES_W(BYTES_W)
   ) dut (
     .aclk, .aresetn, .cfg, .tick, .head_valid, .head_beats, .head_bytes, .gate_ok, .can_commit,
-    .commit, .done, .deliver, .deliver_beat, .eligible, .outstanding, .tb_level, .stall
+    .commit, .done, .deliver, .deliver_beat, .eligible, .outstanding, .tb_level, .stall,
+    .wait_cause
   );
 
   logic first_q = 1'b1;
@@ -153,6 +154,10 @@ module msch_regulator_formal
       a_stall_own:  assert (!(stall inside {STALL_LIMIT, STALL_BUDGET, STALL_WDATA}) || !eligible);
       a_stall_ready: assert (!(head_valid && !commit && eligible && can_commit)
                              || stall == STALL_ARB);
+      // Telemetry counts wait_cause unless the head commits: a
+      // committing head would otherwise have waited for arbitration only.
+      a_wait_cause: assert (stall == (commit ? STALL_NONE : wait_cause));
+      a_wait_commit: assert (!commit || wait_cause == STALL_ARB);
     end
   end
 

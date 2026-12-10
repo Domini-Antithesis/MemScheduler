@@ -53,7 +53,7 @@ module msch_regs (
     logic cpuif_wr_ack;
     logic cpuif_wr_err;
 
-    // Max Outstanding Transactions: 2
+    // Max Outstanding Transactions: 3
     logic [1:0] axil_n_in_flight;
     logic axil_prev_was_rd;
     logic axil_arvalid;
@@ -133,7 +133,7 @@ module msch_regs (
         axil_ar_accept = '0;
         axil_aw_accept = '0;
 
-        if(axil_n_in_flight < 2'd2) begin
+        if(axil_n_in_flight < 2'd3) begin
             // Can safely issue more transactions without overwhelming response buffer
             if(axil_arvalid && !axil_prev_was_rd) begin
                 cpuif_req = '1;
@@ -156,16 +156,21 @@ module msch_regs (
 
 
     // AXI4-Lite Response Logic
-    logic axil_resp_buffer_is_wr[2];
-    logic axil_resp_buffer_err[2];
-    logic [31:0] axil_resp_buffer_rdata[2];
+    logic axil_resp_buffer_is_wr[4];
+    logic axil_resp_buffer_err[4];
+    logic [31:0] axil_resp_buffer_rdata[4];
+    // axil_resp_buffer is intentionally padded to the next power of two despite
+    // only requiring 3 entries.
+    // This is to avoid quirks in some tools that cannot handle indexing into a non-power-of-2 array.
+    // Unused entries are expected to be optimized away
 
-    logic [1:0] axil_resp_wptr;
-    logic [1:0] axil_resp_rptr;
+
+    logic [2:0] axil_resp_wptr;
+    logic [2:0] axil_resp_rptr;
 
     always_ff @(posedge clk) begin
         if(~rst_n) begin
-            for(int i=0; i<2; i++) begin
+            for(int i=0; i<3; i++) begin
                 axil_resp_buffer_is_wr[i] <= '0;
                 axil_resp_buffer_err[i] <= '0;
                 axil_resp_buffer_rdata[i] <= '0;
@@ -176,20 +181,30 @@ module msch_regs (
             // Store responses in buffer until AXI response channel accepts them
             if(cpuif_rd_ack || cpuif_wr_ack) begin
                 if(cpuif_rd_ack) begin
-                    axil_resp_buffer_is_wr[axil_resp_wptr[0:0]] <= '0;
-                    axil_resp_buffer_err[axil_resp_wptr[0:0]] <= cpuif_rd_err;
-                    axil_resp_buffer_rdata[axil_resp_wptr[0:0]] <= cpuif_rd_data;
+                    axil_resp_buffer_is_wr[axil_resp_wptr[1:0]] <= '0;
+                    axil_resp_buffer_err[axil_resp_wptr[1:0]] <= cpuif_rd_err;
+                    axil_resp_buffer_rdata[axil_resp_wptr[1:0]] <= cpuif_rd_data;
 
                 end else if(cpuif_wr_ack) begin
-                    axil_resp_buffer_is_wr[axil_resp_wptr[0:0]] <= '1;
-                    axil_resp_buffer_err[axil_resp_wptr[0:0]] <= cpuif_wr_err;
+                    axil_resp_buffer_is_wr[axil_resp_wptr[1:0]] <= '1;
+                    axil_resp_buffer_err[axil_resp_wptr[1:0]] <= cpuif_wr_err;
                 end
-                axil_resp_wptr <= axil_resp_wptr + 1'b1;
+                if(axil_resp_wptr[1:0] == 2) begin
+                    axil_resp_wptr[1:0] <= '0;
+                    axil_resp_wptr[2] <= ~axil_resp_wptr[2];
+                end else begin
+                    axil_resp_wptr[1:0] <= axil_resp_wptr[1:0] + 1'b1;
+                end
             end
 
             // Advance read pointer when acknowledged
             if(axil_resp_acked) begin
-                axil_resp_rptr <= axil_resp_rptr + 1'b1;
+                if(axil_resp_rptr[1:0] == 2) begin
+                    axil_resp_rptr[1:0] <= '0;
+                    axil_resp_rptr[2] <= ~axil_resp_rptr[2];
+                end else begin
+                    axil_resp_rptr[1:0] <= axil_resp_rptr[1:0] + 1'b1;
+                end
             end
         end
     end
@@ -199,7 +214,7 @@ module msch_regs (
         s_axil_bvalid = '0;
         s_axil_rvalid = '0;
         if(axil_resp_rptr != axil_resp_wptr) begin
-            if(axil_resp_buffer_is_wr[axil_resp_rptr[0:0]]) begin
+            if(axil_resp_buffer_is_wr[axil_resp_rptr[1:0]]) begin
                 s_axil_bvalid = '1;
                 if(s_axil_bready) axil_resp_acked = '1;
             end else begin
@@ -208,8 +223,8 @@ module msch_regs (
             end
         end
 
-        s_axil_rdata = axil_resp_buffer_rdata[axil_resp_rptr[0:0]];
-        if(axil_resp_buffer_err[axil_resp_rptr[0:0]]) begin
+        s_axil_rdata = axil_resp_buffer_rdata[axil_resp_rptr[1:0]];
+        if(axil_resp_buffer_err[axil_resp_rptr[1:0]]) begin
             s_axil_bresp = 2'b10;
             s_axil_rresp = 2'b10;
         end else begin
@@ -219,10 +234,21 @@ module msch_regs (
     end
 
     logic cpuif_req_masked;
+    logic external_pending;
 
-    // Read & write latencies are balanced. Stalls not required
-    assign cpuif_req_stall_rd = '0;
-    assign cpuif_req_stall_wr = '0;
+    // Read latency > write latency. May need to delay next write that follows a read
+    logic [0:0] cpuif_req_stall_sr;
+    always_ff @(posedge clk) begin
+        if(~rst_n) begin
+            cpuif_req_stall_sr <= '0;
+        end else if(cpuif_req && !cpuif_req_is_wr) begin
+            cpuif_req_stall_sr <= '1;
+        end else begin
+            cpuif_req_stall_sr <= (cpuif_req_stall_sr >> 'd1);
+        end
+    end
+    assign cpuif_req_stall_rd = external_pending;
+    assign cpuif_req_stall_wr = cpuif_req_stall_sr[0] | external_pending;
     assign cpuif_req_masked = cpuif_req
                             & !(!cpuif_req_is_wr & cpuif_req_stall_rd)
                             & !(cpuif_req_is_wr & cpuif_req_stall_wr);
@@ -299,6 +325,8 @@ module msch_regs (
     } decoded_reg_strb_t;
     decoded_reg_strb_t decoded_reg_strb;
     logic decoded_err;
+    logic decoded_req_is_external;
+
     logic [12:0] decoded_addr;
     logic decoded_req;
     logic decoded_req_is_wr;
@@ -308,6 +336,8 @@ module msch_regs (
     always_comb begin
         automatic logic is_valid_addr;
         automatic logic is_valid_rw;
+        automatic logic is_external;
+        is_external = '0;
         is_valid_addr = '1; // No valid address check
         is_valid_rw = '1; // No valid RW check
         decoded_reg_strb.id = cpuif_req_masked & (cpuif_addr == 13'h0) & !cpuif_req_is_wr;
@@ -323,9 +353,13 @@ module msch_regs (
         decoded_reg_strb.err_info = cpuif_req_masked & (cpuif_addr == 13'h34) & !cpuif_req_is_wr;
         decoded_reg_strb.irq_en = cpuif_req_masked & (cpuif_addr == 13'h38);
         decoded_reg_strb.cycles_lo = cpuif_req_masked & (cpuif_addr == 13'h40) & !cpuif_req_is_wr;
+        is_external |= cpuif_req_masked & (cpuif_addr == 13'h40) & !cpuif_req_is_wr;
         decoded_reg_strb.cycles_hi = cpuif_req_masked & (cpuif_addr == 13'h44) & !cpuif_req_is_wr;
+        is_external |= cpuif_req_masked & (cpuif_addr == 13'h44) & !cpuif_req_is_wr;
         decoded_reg_strb.w_hol_stall_lo = cpuif_req_masked & (cpuif_addr == 13'h48) & !cpuif_req_is_wr;
+        is_external |= cpuif_req_masked & (cpuif_addr == 13'h48) & !cpuif_req_is_wr;
         decoded_reg_strb.w_hol_stall_hi = cpuif_req_masked & (cpuif_addr == 13'h4c) & !cpuif_req_is_wr;
+        is_external |= cpuif_req_masked & (cpuif_addr == 13'h4c) & !cpuif_req_is_wr;
         for(int i0=0; i0<16; i0++) begin
             decoded_reg_strb.mgr[i0].mgr_ctrl = cpuif_req_masked & (cpuif_addr == 13'h100 + (13)'(i0) * 13'h100);
             decoded_reg_strb.mgr[i0].mgr_stride = cpuif_req_masked & (cpuif_addr == 13'h104 + (13)'(i0) * 13'h100);
@@ -339,43 +373,96 @@ module msch_regs (
             decoded_reg_strb.mgr[i0].rd_tb_level = cpuif_req_masked & (cpuif_addr == 13'h128 + (13)'(i0) * 13'h100) & !cpuif_req_is_wr;
             decoded_reg_strb.mgr[i0].wr_tb_level = cpuif_req_masked & (cpuif_addr == 13'h12c + (13)'(i0) * 13'h100) & !cpuif_req_is_wr;
             decoded_reg_strb.mgr[i0].rd_reqs_lo = cpuif_req_masked & (cpuif_addr == 13'h140 + (13)'(i0) * 13'h100) & !cpuif_req_is_wr;
+            is_external |= cpuif_req_masked & (cpuif_addr == 13'h140 + (13)'(i0) * 13'h100) & !cpuif_req_is_wr;
             decoded_reg_strb.mgr[i0].rd_reqs_hi = cpuif_req_masked & (cpuif_addr == 13'h144 + (13)'(i0) * 13'h100) & !cpuif_req_is_wr;
+            is_external |= cpuif_req_masked & (cpuif_addr == 13'h144 + (13)'(i0) * 13'h100) & !cpuif_req_is_wr;
             decoded_reg_strb.mgr[i0].rd_bytes_lo = cpuif_req_masked & (cpuif_addr == 13'h148 + (13)'(i0) * 13'h100) & !cpuif_req_is_wr;
+            is_external |= cpuif_req_masked & (cpuif_addr == 13'h148 + (13)'(i0) * 13'h100) & !cpuif_req_is_wr;
             decoded_reg_strb.mgr[i0].rd_bytes_hi = cpuif_req_masked & (cpuif_addr == 13'h14c + (13)'(i0) * 13'h100) & !cpuif_req_is_wr;
+            is_external |= cpuif_req_masked & (cpuif_addr == 13'h14c + (13)'(i0) * 13'h100) & !cpuif_req_is_wr;
             decoded_reg_strb.mgr[i0].rd_occ_acc_lo = cpuif_req_masked & (cpuif_addr == 13'h150 + (13)'(i0) * 13'h100) & !cpuif_req_is_wr;
+            is_external |= cpuif_req_masked & (cpuif_addr == 13'h150 + (13)'(i0) * 13'h100) & !cpuif_req_is_wr;
             decoded_reg_strb.mgr[i0].rd_occ_acc_hi = cpuif_req_masked & (cpuif_addr == 13'h154 + (13)'(i0) * 13'h100) & !cpuif_req_is_wr;
+            is_external |= cpuif_req_masked & (cpuif_addr == 13'h154 + (13)'(i0) * 13'h100) & !cpuif_req_is_wr;
             decoded_reg_strb.mgr[i0].rd_queue_acc_lo = cpuif_req_masked & (cpuif_addr == 13'h158 + (13)'(i0) * 13'h100) & !cpuif_req_is_wr;
+            is_external |= cpuif_req_masked & (cpuif_addr == 13'h158 + (13)'(i0) * 13'h100) & !cpuif_req_is_wr;
             decoded_reg_strb.mgr[i0].rd_queue_acc_hi = cpuif_req_masked & (cpuif_addr == 13'h15c + (13)'(i0) * 13'h100) & !cpuif_req_is_wr;
+            is_external |= cpuif_req_masked & (cpuif_addr == 13'h15c + (13)'(i0) * 13'h100) & !cpuif_req_is_wr;
             decoded_reg_strb.mgr[i0].rd_stall_down_lo = cpuif_req_masked & (cpuif_addr == 13'h160 + (13)'(i0) * 13'h100) & !cpuif_req_is_wr;
+            is_external |= cpuif_req_masked & (cpuif_addr == 13'h160 + (13)'(i0) * 13'h100) & !cpuif_req_is_wr;
             decoded_reg_strb.mgr[i0].rd_stall_down_hi = cpuif_req_masked & (cpuif_addr == 13'h164 + (13)'(i0) * 13'h100) & !cpuif_req_is_wr;
+            is_external |= cpuif_req_masked & (cpuif_addr == 13'h164 + (13)'(i0) * 13'h100) & !cpuif_req_is_wr;
             decoded_reg_strb.mgr[i0].rd_stall_limit_lo = cpuif_req_masked & (cpuif_addr == 13'h168 + (13)'(i0) * 13'h100) & !cpuif_req_is_wr;
+            is_external |= cpuif_req_masked & (cpuif_addr == 13'h168 + (13)'(i0) * 13'h100) & !cpuif_req_is_wr;
             decoded_reg_strb.mgr[i0].rd_stall_limit_hi = cpuif_req_masked & (cpuif_addr == 13'h16c + (13)'(i0) * 13'h100) & !cpuif_req_is_wr;
+            is_external |= cpuif_req_masked & (cpuif_addr == 13'h16c + (13)'(i0) * 13'h100) & !cpuif_req_is_wr;
             decoded_reg_strb.mgr[i0].rd_stall_budget_lo = cpuif_req_masked & (cpuif_addr == 13'h170 + (13)'(i0) * 13'h100) & !cpuif_req_is_wr;
+            is_external |= cpuif_req_masked & (cpuif_addr == 13'h170 + (13)'(i0) * 13'h100) & !cpuif_req_is_wr;
             decoded_reg_strb.mgr[i0].rd_stall_budget_hi = cpuif_req_masked & (cpuif_addr == 13'h174 + (13)'(i0) * 13'h100) & !cpuif_req_is_wr;
+            is_external |= cpuif_req_masked & (cpuif_addr == 13'h174 + (13)'(i0) * 13'h100) & !cpuif_req_is_wr;
             decoded_reg_strb.mgr[i0].rd_stall_arb_lo = cpuif_req_masked & (cpuif_addr == 13'h178 + (13)'(i0) * 13'h100) & !cpuif_req_is_wr;
+            is_external |= cpuif_req_masked & (cpuif_addr == 13'h178 + (13)'(i0) * 13'h100) & !cpuif_req_is_wr;
             decoded_reg_strb.mgr[i0].rd_stall_arb_hi = cpuif_req_masked & (cpuif_addr == 13'h17c + (13)'(i0) * 13'h100) & !cpuif_req_is_wr;
+            is_external |= cpuif_req_masked & (cpuif_addr == 13'h17c + (13)'(i0) * 13'h100) & !cpuif_req_is_wr;
             decoded_reg_strb.mgr[i0].rd_head_wait_max = cpuif_req_masked & (cpuif_addr == 13'h180 + (13)'(i0) * 13'h100) & !cpuif_req_is_wr;
+            is_external |= cpuif_req_masked & (cpuif_addr == 13'h180 + (13)'(i0) * 13'h100) & !cpuif_req_is_wr;
             decoded_reg_strb.mgr[i0].wr_reqs_lo = cpuif_req_masked & (cpuif_addr == 13'h1a0 + (13)'(i0) * 13'h100) & !cpuif_req_is_wr;
+            is_external |= cpuif_req_masked & (cpuif_addr == 13'h1a0 + (13)'(i0) * 13'h100) & !cpuif_req_is_wr;
             decoded_reg_strb.mgr[i0].wr_reqs_hi = cpuif_req_masked & (cpuif_addr == 13'h1a4 + (13)'(i0) * 13'h100) & !cpuif_req_is_wr;
+            is_external |= cpuif_req_masked & (cpuif_addr == 13'h1a4 + (13)'(i0) * 13'h100) & !cpuif_req_is_wr;
             decoded_reg_strb.mgr[i0].wr_bytes_lo = cpuif_req_masked & (cpuif_addr == 13'h1a8 + (13)'(i0) * 13'h100) & !cpuif_req_is_wr;
+            is_external |= cpuif_req_masked & (cpuif_addr == 13'h1a8 + (13)'(i0) * 13'h100) & !cpuif_req_is_wr;
             decoded_reg_strb.mgr[i0].wr_bytes_hi = cpuif_req_masked & (cpuif_addr == 13'h1ac + (13)'(i0) * 13'h100) & !cpuif_req_is_wr;
+            is_external |= cpuif_req_masked & (cpuif_addr == 13'h1ac + (13)'(i0) * 13'h100) & !cpuif_req_is_wr;
             decoded_reg_strb.mgr[i0].wr_occ_acc_lo = cpuif_req_masked & (cpuif_addr == 13'h1b0 + (13)'(i0) * 13'h100) & !cpuif_req_is_wr;
+            is_external |= cpuif_req_masked & (cpuif_addr == 13'h1b0 + (13)'(i0) * 13'h100) & !cpuif_req_is_wr;
             decoded_reg_strb.mgr[i0].wr_occ_acc_hi = cpuif_req_masked & (cpuif_addr == 13'h1b4 + (13)'(i0) * 13'h100) & !cpuif_req_is_wr;
+            is_external |= cpuif_req_masked & (cpuif_addr == 13'h1b4 + (13)'(i0) * 13'h100) & !cpuif_req_is_wr;
             decoded_reg_strb.mgr[i0].wr_queue_acc_lo = cpuif_req_masked & (cpuif_addr == 13'h1b8 + (13)'(i0) * 13'h100) & !cpuif_req_is_wr;
+            is_external |= cpuif_req_masked & (cpuif_addr == 13'h1b8 + (13)'(i0) * 13'h100) & !cpuif_req_is_wr;
             decoded_reg_strb.mgr[i0].wr_queue_acc_hi = cpuif_req_masked & (cpuif_addr == 13'h1bc + (13)'(i0) * 13'h100) & !cpuif_req_is_wr;
+            is_external |= cpuif_req_masked & (cpuif_addr == 13'h1bc + (13)'(i0) * 13'h100) & !cpuif_req_is_wr;
             decoded_reg_strb.mgr[i0].wr_stall_down_lo = cpuif_req_masked & (cpuif_addr == 13'h1c0 + (13)'(i0) * 13'h100) & !cpuif_req_is_wr;
+            is_external |= cpuif_req_masked & (cpuif_addr == 13'h1c0 + (13)'(i0) * 13'h100) & !cpuif_req_is_wr;
             decoded_reg_strb.mgr[i0].wr_stall_down_hi = cpuif_req_masked & (cpuif_addr == 13'h1c4 + (13)'(i0) * 13'h100) & !cpuif_req_is_wr;
+            is_external |= cpuif_req_masked & (cpuif_addr == 13'h1c4 + (13)'(i0) * 13'h100) & !cpuif_req_is_wr;
             decoded_reg_strb.mgr[i0].wr_stall_limit_lo = cpuif_req_masked & (cpuif_addr == 13'h1c8 + (13)'(i0) * 13'h100) & !cpuif_req_is_wr;
+            is_external |= cpuif_req_masked & (cpuif_addr == 13'h1c8 + (13)'(i0) * 13'h100) & !cpuif_req_is_wr;
             decoded_reg_strb.mgr[i0].wr_stall_limit_hi = cpuif_req_masked & (cpuif_addr == 13'h1cc + (13)'(i0) * 13'h100) & !cpuif_req_is_wr;
+            is_external |= cpuif_req_masked & (cpuif_addr == 13'h1cc + (13)'(i0) * 13'h100) & !cpuif_req_is_wr;
             decoded_reg_strb.mgr[i0].wr_stall_budget_lo = cpuif_req_masked & (cpuif_addr == 13'h1d0 + (13)'(i0) * 13'h100) & !cpuif_req_is_wr;
+            is_external |= cpuif_req_masked & (cpuif_addr == 13'h1d0 + (13)'(i0) * 13'h100) & !cpuif_req_is_wr;
             decoded_reg_strb.mgr[i0].wr_stall_budget_hi = cpuif_req_masked & (cpuif_addr == 13'h1d4 + (13)'(i0) * 13'h100) & !cpuif_req_is_wr;
+            is_external |= cpuif_req_masked & (cpuif_addr == 13'h1d4 + (13)'(i0) * 13'h100) & !cpuif_req_is_wr;
             decoded_reg_strb.mgr[i0].wr_stall_arb_lo = cpuif_req_masked & (cpuif_addr == 13'h1d8 + (13)'(i0) * 13'h100) & !cpuif_req_is_wr;
+            is_external |= cpuif_req_masked & (cpuif_addr == 13'h1d8 + (13)'(i0) * 13'h100) & !cpuif_req_is_wr;
             decoded_reg_strb.mgr[i0].wr_stall_arb_hi = cpuif_req_masked & (cpuif_addr == 13'h1dc + (13)'(i0) * 13'h100) & !cpuif_req_is_wr;
+            is_external |= cpuif_req_masked & (cpuif_addr == 13'h1dc + (13)'(i0) * 13'h100) & !cpuif_req_is_wr;
             decoded_reg_strb.mgr[i0].wr_stall_wdata_lo = cpuif_req_masked & (cpuif_addr == 13'h1e0 + (13)'(i0) * 13'h100) & !cpuif_req_is_wr;
+            is_external |= cpuif_req_masked & (cpuif_addr == 13'h1e0 + (13)'(i0) * 13'h100) & !cpuif_req_is_wr;
             decoded_reg_strb.mgr[i0].wr_stall_wdata_hi = cpuif_req_masked & (cpuif_addr == 13'h1e4 + (13)'(i0) * 13'h100) & !cpuif_req_is_wr;
+            is_external |= cpuif_req_masked & (cpuif_addr == 13'h1e4 + (13)'(i0) * 13'h100) & !cpuif_req_is_wr;
             decoded_reg_strb.mgr[i0].wr_head_wait_max = cpuif_req_masked & (cpuif_addr == 13'h1e8 + (13)'(i0) * 13'h100) & !cpuif_req_is_wr;
+            is_external |= cpuif_req_masked & (cpuif_addr == 13'h1e8 + (13)'(i0) * 13'h100) & !cpuif_req_is_wr;
         end
         decoded_err = '0;
+        decoded_req_is_external = is_external;
+    end
+    logic external_wr_ack;
+    logic external_rd_ack;
+    always_ff @(posedge clk) begin
+        if(~rst_n) begin
+            external_pending <= '0;
+        end else begin
+            if(decoded_req_is_external & ~external_wr_ack & ~external_rd_ack) external_pending <= '1;
+            else if(external_wr_ack | external_rd_ack) external_pending <= '0;
+            `ifndef SYNTHESIS
+                assert_bad_ext_wr_ack: assert(!external_wr_ack || (external_pending | decoded_req_is_external))
+                    else $error("An external wr_ack strobe was asserted when no external request was active");
+                assert_bad_ext_rd_ack: assert(!external_rd_ack || (external_pending | decoded_req_is_external))
+                    else $error("An external rd_ack strobe was asserted when no external request was active");
+            `endif
+        end
     end
 
     // Pass down signals to next stage
@@ -1047,6 +1134,22 @@ module msch_regs (
         end
     end
     assign hwif_out.irq_en.wlast_mismatch.value = field_storage.irq_en.wlast_mismatch.value;
+    // External register: memscheduler.cycles_lo
+
+    assign hwif_out.cycles_lo.req = !decoded_req_is_wr ? decoded_reg_strb.cycles_lo : '0;
+    assign hwif_out.cycles_lo.req_is_wr = decoded_req_is_wr;
+    // External register: memscheduler.cycles_hi
+
+    assign hwif_out.cycles_hi.req = !decoded_req_is_wr ? decoded_reg_strb.cycles_hi : '0;
+    assign hwif_out.cycles_hi.req_is_wr = decoded_req_is_wr;
+    // External register: memscheduler.w_hol_stall_lo
+
+    assign hwif_out.w_hol_stall_lo.req = !decoded_req_is_wr ? decoded_reg_strb.w_hol_stall_lo : '0;
+    assign hwif_out.w_hol_stall_lo.req_is_wr = decoded_req_is_wr;
+    // External register: memscheduler.w_hol_stall_hi
+
+    assign hwif_out.w_hol_stall_hi.req = !decoded_req_is_wr ? decoded_reg_strb.w_hol_stall_hi : '0;
+    assign hwif_out.w_hol_stall_hi.req_is_wr = decoded_req_is_wr;
     for(genvar i0=0; i0<16; i0++) begin
         // Field: memscheduler.mgr[].mgr_ctrl.enable
         always_comb begin
@@ -1370,259 +1473,510 @@ module msch_regs (
             end
         end
         assign hwif_out.mgr[i0].wr_tb_cap.cap.value = field_storage.mgr[i0].wr_tb_cap.cap.value;
+        // External register: memscheduler.mgr[].rd_reqs_lo
+
+        assign hwif_out.mgr[i0].rd_reqs_lo.req = !decoded_req_is_wr ? decoded_reg_strb.mgr[i0].rd_reqs_lo : '0;
+        assign hwif_out.mgr[i0].rd_reqs_lo.req_is_wr = decoded_req_is_wr;
+        // External register: memscheduler.mgr[].rd_reqs_hi
+
+        assign hwif_out.mgr[i0].rd_reqs_hi.req = !decoded_req_is_wr ? decoded_reg_strb.mgr[i0].rd_reqs_hi : '0;
+        assign hwif_out.mgr[i0].rd_reqs_hi.req_is_wr = decoded_req_is_wr;
+        // External register: memscheduler.mgr[].rd_bytes_lo
+
+        assign hwif_out.mgr[i0].rd_bytes_lo.req = !decoded_req_is_wr ? decoded_reg_strb.mgr[i0].rd_bytes_lo : '0;
+        assign hwif_out.mgr[i0].rd_bytes_lo.req_is_wr = decoded_req_is_wr;
+        // External register: memscheduler.mgr[].rd_bytes_hi
+
+        assign hwif_out.mgr[i0].rd_bytes_hi.req = !decoded_req_is_wr ? decoded_reg_strb.mgr[i0].rd_bytes_hi : '0;
+        assign hwif_out.mgr[i0].rd_bytes_hi.req_is_wr = decoded_req_is_wr;
+        // External register: memscheduler.mgr[].rd_occ_acc_lo
+
+        assign hwif_out.mgr[i0].rd_occ_acc_lo.req = !decoded_req_is_wr ? decoded_reg_strb.mgr[i0].rd_occ_acc_lo : '0;
+        assign hwif_out.mgr[i0].rd_occ_acc_lo.req_is_wr = decoded_req_is_wr;
+        // External register: memscheduler.mgr[].rd_occ_acc_hi
+
+        assign hwif_out.mgr[i0].rd_occ_acc_hi.req = !decoded_req_is_wr ? decoded_reg_strb.mgr[i0].rd_occ_acc_hi : '0;
+        assign hwif_out.mgr[i0].rd_occ_acc_hi.req_is_wr = decoded_req_is_wr;
+        // External register: memscheduler.mgr[].rd_queue_acc_lo
+
+        assign hwif_out.mgr[i0].rd_queue_acc_lo.req = !decoded_req_is_wr ? decoded_reg_strb.mgr[i0].rd_queue_acc_lo : '0;
+        assign hwif_out.mgr[i0].rd_queue_acc_lo.req_is_wr = decoded_req_is_wr;
+        // External register: memscheduler.mgr[].rd_queue_acc_hi
+
+        assign hwif_out.mgr[i0].rd_queue_acc_hi.req = !decoded_req_is_wr ? decoded_reg_strb.mgr[i0].rd_queue_acc_hi : '0;
+        assign hwif_out.mgr[i0].rd_queue_acc_hi.req_is_wr = decoded_req_is_wr;
+        // External register: memscheduler.mgr[].rd_stall_down_lo
+
+        assign hwif_out.mgr[i0].rd_stall_down_lo.req = !decoded_req_is_wr ? decoded_reg_strb.mgr[i0].rd_stall_down_lo : '0;
+        assign hwif_out.mgr[i0].rd_stall_down_lo.req_is_wr = decoded_req_is_wr;
+        // External register: memscheduler.mgr[].rd_stall_down_hi
+
+        assign hwif_out.mgr[i0].rd_stall_down_hi.req = !decoded_req_is_wr ? decoded_reg_strb.mgr[i0].rd_stall_down_hi : '0;
+        assign hwif_out.mgr[i0].rd_stall_down_hi.req_is_wr = decoded_req_is_wr;
+        // External register: memscheduler.mgr[].rd_stall_limit_lo
+
+        assign hwif_out.mgr[i0].rd_stall_limit_lo.req = !decoded_req_is_wr ? decoded_reg_strb.mgr[i0].rd_stall_limit_lo : '0;
+        assign hwif_out.mgr[i0].rd_stall_limit_lo.req_is_wr = decoded_req_is_wr;
+        // External register: memscheduler.mgr[].rd_stall_limit_hi
+
+        assign hwif_out.mgr[i0].rd_stall_limit_hi.req = !decoded_req_is_wr ? decoded_reg_strb.mgr[i0].rd_stall_limit_hi : '0;
+        assign hwif_out.mgr[i0].rd_stall_limit_hi.req_is_wr = decoded_req_is_wr;
+        // External register: memscheduler.mgr[].rd_stall_budget_lo
+
+        assign hwif_out.mgr[i0].rd_stall_budget_lo.req = !decoded_req_is_wr ? decoded_reg_strb.mgr[i0].rd_stall_budget_lo : '0;
+        assign hwif_out.mgr[i0].rd_stall_budget_lo.req_is_wr = decoded_req_is_wr;
+        // External register: memscheduler.mgr[].rd_stall_budget_hi
+
+        assign hwif_out.mgr[i0].rd_stall_budget_hi.req = !decoded_req_is_wr ? decoded_reg_strb.mgr[i0].rd_stall_budget_hi : '0;
+        assign hwif_out.mgr[i0].rd_stall_budget_hi.req_is_wr = decoded_req_is_wr;
+        // External register: memscheduler.mgr[].rd_stall_arb_lo
+
+        assign hwif_out.mgr[i0].rd_stall_arb_lo.req = !decoded_req_is_wr ? decoded_reg_strb.mgr[i0].rd_stall_arb_lo : '0;
+        assign hwif_out.mgr[i0].rd_stall_arb_lo.req_is_wr = decoded_req_is_wr;
+        // External register: memscheduler.mgr[].rd_stall_arb_hi
+
+        assign hwif_out.mgr[i0].rd_stall_arb_hi.req = !decoded_req_is_wr ? decoded_reg_strb.mgr[i0].rd_stall_arb_hi : '0;
+        assign hwif_out.mgr[i0].rd_stall_arb_hi.req_is_wr = decoded_req_is_wr;
+        // External register: memscheduler.mgr[].rd_head_wait_max
+
+        assign hwif_out.mgr[i0].rd_head_wait_max.req = !decoded_req_is_wr ? decoded_reg_strb.mgr[i0].rd_head_wait_max : '0;
+        assign hwif_out.mgr[i0].rd_head_wait_max.req_is_wr = decoded_req_is_wr;
+        // External register: memscheduler.mgr[].wr_reqs_lo
+
+        assign hwif_out.mgr[i0].wr_reqs_lo.req = !decoded_req_is_wr ? decoded_reg_strb.mgr[i0].wr_reqs_lo : '0;
+        assign hwif_out.mgr[i0].wr_reqs_lo.req_is_wr = decoded_req_is_wr;
+        // External register: memscheduler.mgr[].wr_reqs_hi
+
+        assign hwif_out.mgr[i0].wr_reqs_hi.req = !decoded_req_is_wr ? decoded_reg_strb.mgr[i0].wr_reqs_hi : '0;
+        assign hwif_out.mgr[i0].wr_reqs_hi.req_is_wr = decoded_req_is_wr;
+        // External register: memscheduler.mgr[].wr_bytes_lo
+
+        assign hwif_out.mgr[i0].wr_bytes_lo.req = !decoded_req_is_wr ? decoded_reg_strb.mgr[i0].wr_bytes_lo : '0;
+        assign hwif_out.mgr[i0].wr_bytes_lo.req_is_wr = decoded_req_is_wr;
+        // External register: memscheduler.mgr[].wr_bytes_hi
+
+        assign hwif_out.mgr[i0].wr_bytes_hi.req = !decoded_req_is_wr ? decoded_reg_strb.mgr[i0].wr_bytes_hi : '0;
+        assign hwif_out.mgr[i0].wr_bytes_hi.req_is_wr = decoded_req_is_wr;
+        // External register: memscheduler.mgr[].wr_occ_acc_lo
+
+        assign hwif_out.mgr[i0].wr_occ_acc_lo.req = !decoded_req_is_wr ? decoded_reg_strb.mgr[i0].wr_occ_acc_lo : '0;
+        assign hwif_out.mgr[i0].wr_occ_acc_lo.req_is_wr = decoded_req_is_wr;
+        // External register: memscheduler.mgr[].wr_occ_acc_hi
+
+        assign hwif_out.mgr[i0].wr_occ_acc_hi.req = !decoded_req_is_wr ? decoded_reg_strb.mgr[i0].wr_occ_acc_hi : '0;
+        assign hwif_out.mgr[i0].wr_occ_acc_hi.req_is_wr = decoded_req_is_wr;
+        // External register: memscheduler.mgr[].wr_queue_acc_lo
+
+        assign hwif_out.mgr[i0].wr_queue_acc_lo.req = !decoded_req_is_wr ? decoded_reg_strb.mgr[i0].wr_queue_acc_lo : '0;
+        assign hwif_out.mgr[i0].wr_queue_acc_lo.req_is_wr = decoded_req_is_wr;
+        // External register: memscheduler.mgr[].wr_queue_acc_hi
+
+        assign hwif_out.mgr[i0].wr_queue_acc_hi.req = !decoded_req_is_wr ? decoded_reg_strb.mgr[i0].wr_queue_acc_hi : '0;
+        assign hwif_out.mgr[i0].wr_queue_acc_hi.req_is_wr = decoded_req_is_wr;
+        // External register: memscheduler.mgr[].wr_stall_down_lo
+
+        assign hwif_out.mgr[i0].wr_stall_down_lo.req = !decoded_req_is_wr ? decoded_reg_strb.mgr[i0].wr_stall_down_lo : '0;
+        assign hwif_out.mgr[i0].wr_stall_down_lo.req_is_wr = decoded_req_is_wr;
+        // External register: memscheduler.mgr[].wr_stall_down_hi
+
+        assign hwif_out.mgr[i0].wr_stall_down_hi.req = !decoded_req_is_wr ? decoded_reg_strb.mgr[i0].wr_stall_down_hi : '0;
+        assign hwif_out.mgr[i0].wr_stall_down_hi.req_is_wr = decoded_req_is_wr;
+        // External register: memscheduler.mgr[].wr_stall_limit_lo
+
+        assign hwif_out.mgr[i0].wr_stall_limit_lo.req = !decoded_req_is_wr ? decoded_reg_strb.mgr[i0].wr_stall_limit_lo : '0;
+        assign hwif_out.mgr[i0].wr_stall_limit_lo.req_is_wr = decoded_req_is_wr;
+        // External register: memscheduler.mgr[].wr_stall_limit_hi
+
+        assign hwif_out.mgr[i0].wr_stall_limit_hi.req = !decoded_req_is_wr ? decoded_reg_strb.mgr[i0].wr_stall_limit_hi : '0;
+        assign hwif_out.mgr[i0].wr_stall_limit_hi.req_is_wr = decoded_req_is_wr;
+        // External register: memscheduler.mgr[].wr_stall_budget_lo
+
+        assign hwif_out.mgr[i0].wr_stall_budget_lo.req = !decoded_req_is_wr ? decoded_reg_strb.mgr[i0].wr_stall_budget_lo : '0;
+        assign hwif_out.mgr[i0].wr_stall_budget_lo.req_is_wr = decoded_req_is_wr;
+        // External register: memscheduler.mgr[].wr_stall_budget_hi
+
+        assign hwif_out.mgr[i0].wr_stall_budget_hi.req = !decoded_req_is_wr ? decoded_reg_strb.mgr[i0].wr_stall_budget_hi : '0;
+        assign hwif_out.mgr[i0].wr_stall_budget_hi.req_is_wr = decoded_req_is_wr;
+        // External register: memscheduler.mgr[].wr_stall_arb_lo
+
+        assign hwif_out.mgr[i0].wr_stall_arb_lo.req = !decoded_req_is_wr ? decoded_reg_strb.mgr[i0].wr_stall_arb_lo : '0;
+        assign hwif_out.mgr[i0].wr_stall_arb_lo.req_is_wr = decoded_req_is_wr;
+        // External register: memscheduler.mgr[].wr_stall_arb_hi
+
+        assign hwif_out.mgr[i0].wr_stall_arb_hi.req = !decoded_req_is_wr ? decoded_reg_strb.mgr[i0].wr_stall_arb_hi : '0;
+        assign hwif_out.mgr[i0].wr_stall_arb_hi.req_is_wr = decoded_req_is_wr;
+        // External register: memscheduler.mgr[].wr_stall_wdata_lo
+
+        assign hwif_out.mgr[i0].wr_stall_wdata_lo.req = !decoded_req_is_wr ? decoded_reg_strb.mgr[i0].wr_stall_wdata_lo : '0;
+        assign hwif_out.mgr[i0].wr_stall_wdata_lo.req_is_wr = decoded_req_is_wr;
+        // External register: memscheduler.mgr[].wr_stall_wdata_hi
+
+        assign hwif_out.mgr[i0].wr_stall_wdata_hi.req = !decoded_req_is_wr ? decoded_reg_strb.mgr[i0].wr_stall_wdata_hi : '0;
+        assign hwif_out.mgr[i0].wr_stall_wdata_hi.req_is_wr = decoded_req_is_wr;
+        // External register: memscheduler.mgr[].wr_head_wait_max
+
+        assign hwif_out.mgr[i0].wr_head_wait_max.req = !decoded_req_is_wr ? decoded_reg_strb.mgr[i0].wr_head_wait_max : '0;
+        assign hwif_out.mgr[i0].wr_head_wait_max.req_is_wr = decoded_req_is_wr;
     end
 
     //--------------------------------------------------------------------------
     // Write response
     //--------------------------------------------------------------------------
-    assign cpuif_wr_ack = decoded_req & decoded_req_is_wr;
+    always_comb begin
+        automatic logic wr_ack;
+        wr_ack = '0;
+        
+        external_wr_ack = wr_ack;
+    end
+    assign cpuif_wr_ack = external_wr_ack | (decoded_req & decoded_req_is_wr & ~decoded_req_is_external);
     // Writes are always granted with no error response
     assign cpuif_wr_err = '0;
 
     //--------------------------------------------------------------------------
     // Readback
     //--------------------------------------------------------------------------
+    logic readback_external_rd_ack_c;
+    always_comb begin
+        automatic logic rd_ack;
+        rd_ack = '0;
+        rd_ack |= hwif_in.cycles_lo.rd_ack;
+        rd_ack |= hwif_in.cycles_hi.rd_ack;
+        rd_ack |= hwif_in.w_hol_stall_lo.rd_ack;
+        rd_ack |= hwif_in.w_hol_stall_hi.rd_ack;
+        for(int i0=0; i0<16; i0++) begin
+            rd_ack |= hwif_in.mgr[i0].rd_reqs_lo.rd_ack;
+            rd_ack |= hwif_in.mgr[i0].rd_reqs_hi.rd_ack;
+            rd_ack |= hwif_in.mgr[i0].rd_bytes_lo.rd_ack;
+            rd_ack |= hwif_in.mgr[i0].rd_bytes_hi.rd_ack;
+            rd_ack |= hwif_in.mgr[i0].rd_occ_acc_lo.rd_ack;
+            rd_ack |= hwif_in.mgr[i0].rd_occ_acc_hi.rd_ack;
+            rd_ack |= hwif_in.mgr[i0].rd_queue_acc_lo.rd_ack;
+            rd_ack |= hwif_in.mgr[i0].rd_queue_acc_hi.rd_ack;
+            rd_ack |= hwif_in.mgr[i0].rd_stall_down_lo.rd_ack;
+            rd_ack |= hwif_in.mgr[i0].rd_stall_down_hi.rd_ack;
+            rd_ack |= hwif_in.mgr[i0].rd_stall_limit_lo.rd_ack;
+            rd_ack |= hwif_in.mgr[i0].rd_stall_limit_hi.rd_ack;
+            rd_ack |= hwif_in.mgr[i0].rd_stall_budget_lo.rd_ack;
+            rd_ack |= hwif_in.mgr[i0].rd_stall_budget_hi.rd_ack;
+            rd_ack |= hwif_in.mgr[i0].rd_stall_arb_lo.rd_ack;
+            rd_ack |= hwif_in.mgr[i0].rd_stall_arb_hi.rd_ack;
+            rd_ack |= hwif_in.mgr[i0].rd_head_wait_max.rd_ack;
+            rd_ack |= hwif_in.mgr[i0].wr_reqs_lo.rd_ack;
+            rd_ack |= hwif_in.mgr[i0].wr_reqs_hi.rd_ack;
+            rd_ack |= hwif_in.mgr[i0].wr_bytes_lo.rd_ack;
+            rd_ack |= hwif_in.mgr[i0].wr_bytes_hi.rd_ack;
+            rd_ack |= hwif_in.mgr[i0].wr_occ_acc_lo.rd_ack;
+            rd_ack |= hwif_in.mgr[i0].wr_occ_acc_hi.rd_ack;
+            rd_ack |= hwif_in.mgr[i0].wr_queue_acc_lo.rd_ack;
+            rd_ack |= hwif_in.mgr[i0].wr_queue_acc_hi.rd_ack;
+            rd_ack |= hwif_in.mgr[i0].wr_stall_down_lo.rd_ack;
+            rd_ack |= hwif_in.mgr[i0].wr_stall_down_hi.rd_ack;
+            rd_ack |= hwif_in.mgr[i0].wr_stall_limit_lo.rd_ack;
+            rd_ack |= hwif_in.mgr[i0].wr_stall_limit_hi.rd_ack;
+            rd_ack |= hwif_in.mgr[i0].wr_stall_budget_lo.rd_ack;
+            rd_ack |= hwif_in.mgr[i0].wr_stall_budget_hi.rd_ack;
+            rd_ack |= hwif_in.mgr[i0].wr_stall_arb_lo.rd_ack;
+            rd_ack |= hwif_in.mgr[i0].wr_stall_arb_hi.rd_ack;
+            rd_ack |= hwif_in.mgr[i0].wr_stall_wdata_lo.rd_ack;
+            rd_ack |= hwif_in.mgr[i0].wr_stall_wdata_hi.rd_ack;
+            rd_ack |= hwif_in.mgr[i0].wr_head_wait_max.rd_ack;
+        end
+        readback_external_rd_ack_c = rd_ack;
+    end
+
+    logic readback_external_rd_ack;
+    always_ff @(posedge clk) begin
+        if(~rst_n) begin
+            readback_external_rd_ack <= '0;
+        end else begin
+            readback_external_rd_ack <= readback_external_rd_ack_c;
+        end
+    end
 
     logic [12:0] rd_mux_addr;
-    assign rd_mux_addr = decoded_addr;
+    logic [12:0] pending_rd_addr;
+    // Hold read mux address to guarantee it is stable throughout any external accesses
+    always_ff @(posedge clk) begin
+        if(~rst_n) begin
+            pending_rd_addr <= '0;
+        end else begin
+            if(decoded_req) pending_rd_addr <= decoded_addr;
+        end
+    end
+    assign rd_mux_addr = decoded_req ? decoded_addr : pending_rd_addr;
 
     logic readback_err;
     logic readback_done;
     logic [31:0] readback_data;
+    function automatic bit [6:0] ad_low(bit [12:0] addr);
+        return addr[6:0];
+    endfunction
+    function automatic bit [5:0] ad_hi(bit [12:0] addr);
+        return addr[12:7];
+    endfunction
+
+    // readback stage 1
+    logic [31:0] readback_data_rt_c[64];
     always_comb begin
-        automatic logic [31:0] readback_data_var;
-        readback_data_var = '0;
-        if(rd_mux_addr == 13'h0) begin
-            readback_data_var[31:0] = 32'h4d534348;
+        automatic logic [31:0] readback_data_var[64];
+        for(int i=0; i<64; i++) readback_data_var[i] = '0;
+        if(ad_low(rd_mux_addr) == ad_low(13'h0)) begin
+            readback_data_var[ad_hi(13'h0)][31:0] = 32'h4d534348;
         end
-        if(rd_mux_addr == 13'h4) begin
-            readback_data_var[15:0] = 16'h0;
-            readback_data_var[23:16] = 8'h4;
-            readback_data_var[31:24] = 8'h0;
+        if(ad_low(rd_mux_addr) == ad_low(13'h4)) begin
+            readback_data_var[ad_hi(13'h4)][15:0] = 16'h0;
+            readback_data_var[ad_hi(13'h4)][23:16] = 8'h0;
+            readback_data_var[ad_hi(13'h4)][31:24] = 8'h1;
         end
-        if(rd_mux_addr == 13'h8) begin
-            readback_data_var[4:0] = hwif_in.hw_cfg0.num_managers.next;
-            readback_data_var[11:8] = hwif_in.hw_cfg0.s_id_width.next;
-            readback_data_var[14:12] = hwif_in.hw_cfg0.data_bytes_log2.next;
-            readback_data_var[23:16] = hwif_in.hw_cfg0.addr_width.next;
-            readback_data_var[24] = hwif_in.hw_cfg0.telemetry.next;
-            readback_data_var[31:25] = hwif_in.hw_cfg0.counter_width.next;
+        if(ad_low(rd_mux_addr) == ad_low(13'h8)) begin
+            readback_data_var[ad_hi(13'h8)][4:0] = hwif_in.hw_cfg0.num_managers.next;
+            readback_data_var[ad_hi(13'h8)][11:8] = hwif_in.hw_cfg0.s_id_width.next;
+            readback_data_var[ad_hi(13'h8)][14:12] = hwif_in.hw_cfg0.data_bytes_log2.next;
+            readback_data_var[ad_hi(13'h8)][23:16] = hwif_in.hw_cfg0.addr_width.next;
+            readback_data_var[ad_hi(13'h8)][24] = hwif_in.hw_cfg0.telemetry.next;
+            readback_data_var[ad_hi(13'h8)][31:25] = hwif_in.hw_cfg0.counter_width.next;
         end
-        if(rd_mux_addr == 13'hc) begin
-            readback_data_var[3:0] = hwif_in.hw_cfg1.ar_queue_depth_log2.next;
-            readback_data_var[7:4] = hwif_in.hw_cfg1.aw_queue_depth_log2.next;
-            readback_data_var[11:8] = hwif_in.hw_cfg1.w_fifo_depth_log2.next;
-            readback_data_var[15:12] = hwif_in.hw_cfg1.r_buf_depth_log2.next;
-            readback_data_var[23:16] = hwif_in.hw_cfg1.max_rd_outstanding.next;
-            readback_data_var[31:24] = hwif_in.hw_cfg1.max_wr_outstanding.next;
+        if(ad_low(rd_mux_addr) == ad_low(13'hc)) begin
+            readback_data_var[ad_hi(13'hc)][3:0] = hwif_in.hw_cfg1.ar_queue_depth_log2.next;
+            readback_data_var[ad_hi(13'hc)][7:4] = hwif_in.hw_cfg1.aw_queue_depth_log2.next;
+            readback_data_var[ad_hi(13'hc)][11:8] = hwif_in.hw_cfg1.w_fifo_depth_log2.next;
+            readback_data_var[ad_hi(13'hc)][15:12] = hwif_in.hw_cfg1.r_buf_depth_log2.next;
+            readback_data_var[ad_hi(13'hc)][23:16] = hwif_in.hw_cfg1.max_rd_outstanding.next;
+            readback_data_var[ad_hi(13'hc)][31:24] = hwif_in.hw_cfg1.max_wr_outstanding.next;
         end
-        if(rd_mux_addr == 13'h10) begin
-            readback_data_var[31:0] = hwif_in.source_rev.value.next;
+        if(ad_low(rd_mux_addr) == ad_low(13'h10)) begin
+            readback_data_var[ad_hi(13'h10)][31:0] = hwif_in.source_rev.value.next;
         end
-        if(rd_mux_addr == 13'h20) begin
-            readback_data_var[0] = field_storage.ctrl.enable.value;
-            readback_data_var[5:4] = field_storage.ctrl.rd_cost.value;
-            readback_data_var[7:6] = field_storage.ctrl.wr_cost.value;
+        if(ad_low(rd_mux_addr) == ad_low(13'h20)) begin
+            readback_data_var[ad_hi(13'h20)][0] = field_storage.ctrl.enable.value;
+            readback_data_var[ad_hi(13'h20)][5:4] = field_storage.ctrl.rd_cost.value;
+            readback_data_var[ad_hi(13'h20)][7:6] = field_storage.ctrl.wr_cost.value;
         end
-        if(rd_mux_addr == 13'h24) begin
-            readback_data_var[0] = hwif_in.status.idle.next;
-            readback_data_var[1] = hwif_in.status.irq.next;
+        if(ad_low(rd_mux_addr) == ad_low(13'h24)) begin
+            readback_data_var[ad_hi(13'h24)][0] = hwif_in.status.idle.next;
+            readback_data_var[ad_hi(13'h24)][1] = hwif_in.status.irq.next;
         end
-        if(rd_mux_addr == 13'h2c) begin
-            readback_data_var[15:0] = field_storage.reg_period.period.value;
+        if(ad_low(rd_mux_addr) == ad_low(13'h2c)) begin
+            readback_data_var[ad_hi(13'h2c)][15:0] = field_storage.reg_period.period.value;
         end
-        if(rd_mux_addr == 13'h30) begin
-            readback_data_var[0] = field_storage.err_status.r_id_invalid.value;
-            readback_data_var[1] = field_storage.err_status.r_unexpected.value;
-            readback_data_var[2] = field_storage.err_status.b_id_invalid.value;
-            readback_data_var[3] = field_storage.err_status.b_unexpected.value;
-            readback_data_var[4] = field_storage.err_status.wlast_mismatch.value;
+        if(ad_low(rd_mux_addr) == ad_low(13'h30)) begin
+            readback_data_var[ad_hi(13'h30)][0] = field_storage.err_status.r_id_invalid.value;
+            readback_data_var[ad_hi(13'h30)][1] = field_storage.err_status.r_unexpected.value;
+            readback_data_var[ad_hi(13'h30)][2] = field_storage.err_status.b_id_invalid.value;
+            readback_data_var[ad_hi(13'h30)][3] = field_storage.err_status.b_unexpected.value;
+            readback_data_var[ad_hi(13'h30)][4] = field_storage.err_status.wlast_mismatch.value;
         end
-        if(rd_mux_addr == 13'h34) begin
-            readback_data_var[2:0] = hwif_in.err_info.err_type.next;
-            readback_data_var[11:8] = hwif_in.err_info.mgr.next;
-            readback_data_var[27:16] = hwif_in.err_info.dn_id.next;
-            readback_data_var[31] = hwif_in.err_info.valid.next;
+        if(ad_low(rd_mux_addr) == ad_low(13'h34)) begin
+            readback_data_var[ad_hi(13'h34)][2:0] = hwif_in.err_info.err_type.next;
+            readback_data_var[ad_hi(13'h34)][11:8] = hwif_in.err_info.mgr.next;
+            readback_data_var[ad_hi(13'h34)][27:16] = hwif_in.err_info.dn_id.next;
+            readback_data_var[ad_hi(13'h34)][31] = hwif_in.err_info.valid.next;
         end
-        if(rd_mux_addr == 13'h38) begin
-            readback_data_var[0] = field_storage.irq_en.r_id_invalid.value;
-            readback_data_var[1] = field_storage.irq_en.r_unexpected.value;
-            readback_data_var[2] = field_storage.irq_en.b_id_invalid.value;
-            readback_data_var[3] = field_storage.irq_en.b_unexpected.value;
-            readback_data_var[4] = field_storage.irq_en.wlast_mismatch.value;
+        if(ad_low(rd_mux_addr) == ad_low(13'h38)) begin
+            readback_data_var[ad_hi(13'h38)][0] = field_storage.irq_en.r_id_invalid.value;
+            readback_data_var[ad_hi(13'h38)][1] = field_storage.irq_en.r_unexpected.value;
+            readback_data_var[ad_hi(13'h38)][2] = field_storage.irq_en.b_id_invalid.value;
+            readback_data_var[ad_hi(13'h38)][3] = field_storage.irq_en.b_unexpected.value;
+            readback_data_var[ad_hi(13'h38)][4] = field_storage.irq_en.wlast_mismatch.value;
         end
-        if(rd_mux_addr == 13'h40) begin
-            readback_data_var[31:0] = hwif_in.cycles_lo.value.next;
+        if(ad_low(rd_mux_addr) == ad_low(13'h40)) begin
+            readback_data_var[ad_hi(13'h40)] = hwif_in.cycles_lo.rd_data;
         end
-        if(rd_mux_addr == 13'h44) begin
-            readback_data_var[31:0] = hwif_in.cycles_hi.value.next;
+        if(ad_low(rd_mux_addr) == ad_low(13'h44)) begin
+            readback_data_var[ad_hi(13'h44)] = hwif_in.cycles_hi.rd_data;
         end
-        if(rd_mux_addr == 13'h48) begin
-            readback_data_var[31:0] = hwif_in.w_hol_stall_lo.value.next;
+        if(ad_low(rd_mux_addr) == ad_low(13'h48)) begin
+            readback_data_var[ad_hi(13'h48)] = hwif_in.w_hol_stall_lo.rd_data;
         end
-        if(rd_mux_addr == 13'h4c) begin
-            readback_data_var[31:0] = hwif_in.w_hol_stall_hi.value.next;
+        if(ad_low(rd_mux_addr) == ad_low(13'h4c)) begin
+            readback_data_var[ad_hi(13'h4c)] = hwif_in.w_hol_stall_hi.rd_data;
         end
         for(int i0=0; i0<16; i0++) begin
-            if(rd_mux_addr == 13'h100 + (13)'(i0) * 13'h100) begin
-                readback_data_var[0] = field_storage.mgr[i0].mgr_ctrl.enable.value;
-                readback_data_var[5:4] = field_storage.mgr[i0].mgr_ctrl.prio.value;
-                readback_data_var[8] = field_storage.mgr[i0].mgr_ctrl.rd_tb_en.value;
-                readback_data_var[9] = field_storage.mgr[i0].mgr_ctrl.wr_tb_en.value;
-                readback_data_var[12] = field_storage.mgr[i0].mgr_ctrl.wgate_en.value;
-                readback_data_var[16] = field_storage.mgr[i0].mgr_ctrl.qos_ovr_en.value;
-                readback_data_var[23:20] = field_storage.mgr[i0].mgr_ctrl.qos_ovr_value.value;
+            if(ad_low(rd_mux_addr) == ad_low(13'h100 + (13)'(i0) * 13'h100)) begin
+                readback_data_var[ad_hi(13'h100 + (13)'(i0) * 13'h100)][0] = field_storage.mgr[i0].mgr_ctrl.enable.value;
+                readback_data_var[ad_hi(13'h100 + (13)'(i0) * 13'h100)][5:4] = field_storage.mgr[i0].mgr_ctrl.prio.value;
+                readback_data_var[ad_hi(13'h100 + (13)'(i0) * 13'h100)][8] = field_storage.mgr[i0].mgr_ctrl.rd_tb_en.value;
+                readback_data_var[ad_hi(13'h100 + (13)'(i0) * 13'h100)][9] = field_storage.mgr[i0].mgr_ctrl.wr_tb_en.value;
+                readback_data_var[ad_hi(13'h100 + (13)'(i0) * 13'h100)][12] = field_storage.mgr[i0].mgr_ctrl.wgate_en.value;
+                readback_data_var[ad_hi(13'h100 + (13)'(i0) * 13'h100)][16] = field_storage.mgr[i0].mgr_ctrl.qos_ovr_en.value;
+                readback_data_var[ad_hi(13'h100 + (13)'(i0) * 13'h100)][23:20] = field_storage.mgr[i0].mgr_ctrl.qos_ovr_value.value;
             end
-            if(rd_mux_addr == 13'h104 + (13)'(i0) * 13'h100) begin
-                readback_data_var[7:0] = field_storage.mgr[i0].mgr_stride.stride.value;
+            if(ad_low(rd_mux_addr) == ad_low(13'h104 + (13)'(i0) * 13'h100)) begin
+                readback_data_var[ad_hi(13'h104 + (13)'(i0) * 13'h100)][7:0] = field_storage.mgr[i0].mgr_stride.stride.value;
             end
-            if(rd_mux_addr == 13'h108 + (13)'(i0) * 13'h100) begin
-                readback_data_var[7:0] = field_storage.mgr[i0].mgr_limit.rd_limit.value;
-                readback_data_var[15:8] = field_storage.mgr[i0].mgr_limit.wr_limit.value;
+            if(ad_low(rd_mux_addr) == ad_low(13'h108 + (13)'(i0) * 13'h100)) begin
+                readback_data_var[ad_hi(13'h108 + (13)'(i0) * 13'h100)][7:0] = field_storage.mgr[i0].mgr_limit.rd_limit.value;
+                readback_data_var[ad_hi(13'h108 + (13)'(i0) * 13'h100)][15:8] = field_storage.mgr[i0].mgr_limit.wr_limit.value;
             end
-            if(rd_mux_addr == 13'h110 + (13)'(i0) * 13'h100) begin
-                readback_data_var[15:0] = field_storage.mgr[i0].rd_tb_rate.rate.value;
+            if(ad_low(rd_mux_addr) == ad_low(13'h110 + (13)'(i0) * 13'h100)) begin
+                readback_data_var[ad_hi(13'h110 + (13)'(i0) * 13'h100)][15:0] = field_storage.mgr[i0].rd_tb_rate.rate.value;
             end
-            if(rd_mux_addr == 13'h114 + (13)'(i0) * 13'h100) begin
-                readback_data_var[23:0] = field_storage.mgr[i0].rd_tb_cap.cap.value;
+            if(ad_low(rd_mux_addr) == ad_low(13'h114 + (13)'(i0) * 13'h100)) begin
+                readback_data_var[ad_hi(13'h114 + (13)'(i0) * 13'h100)][23:0] = field_storage.mgr[i0].rd_tb_cap.cap.value;
             end
-            if(rd_mux_addr == 13'h118 + (13)'(i0) * 13'h100) begin
-                readback_data_var[15:0] = field_storage.mgr[i0].wr_tb_rate.rate.value;
+            if(ad_low(rd_mux_addr) == ad_low(13'h118 + (13)'(i0) * 13'h100)) begin
+                readback_data_var[ad_hi(13'h118 + (13)'(i0) * 13'h100)][15:0] = field_storage.mgr[i0].wr_tb_rate.rate.value;
             end
-            if(rd_mux_addr == 13'h11c + (13)'(i0) * 13'h100) begin
-                readback_data_var[23:0] = field_storage.mgr[i0].wr_tb_cap.cap.value;
+            if(ad_low(rd_mux_addr) == ad_low(13'h11c + (13)'(i0) * 13'h100)) begin
+                readback_data_var[ad_hi(13'h11c + (13)'(i0) * 13'h100)][23:0] = field_storage.mgr[i0].wr_tb_cap.cap.value;
             end
-            if(rd_mux_addr == 13'h120 + (13)'(i0) * 13'h100) begin
-                readback_data_var[4:0] = hwif_in.mgr[i0].mgr_status0.ar_level.next;
-                readback_data_var[12:8] = hwif_in.mgr[i0].mgr_status0.aw_level.next;
-                readback_data_var[24:16] = hwif_in.mgr[i0].mgr_status0.w_level.next;
+            if(ad_low(rd_mux_addr) == ad_low(13'h120 + (13)'(i0) * 13'h100)) begin
+                readback_data_var[ad_hi(13'h120 + (13)'(i0) * 13'h100)][4:0] = hwif_in.mgr[i0].mgr_status0.ar_level.next;
+                readback_data_var[ad_hi(13'h120 + (13)'(i0) * 13'h100)][12:8] = hwif_in.mgr[i0].mgr_status0.aw_level.next;
+                readback_data_var[ad_hi(13'h120 + (13)'(i0) * 13'h100)][24:16] = hwif_in.mgr[i0].mgr_status0.w_level.next;
             end
-            if(rd_mux_addr == 13'h124 + (13)'(i0) * 13'h100) begin
-                readback_data_var[7:0] = hwif_in.mgr[i0].mgr_status1.rd_outstanding.next;
-                readback_data_var[15:8] = hwif_in.mgr[i0].mgr_status1.wr_outstanding.next;
-                readback_data_var[31] = hwif_in.mgr[i0].mgr_status1.idle.next;
+            if(ad_low(rd_mux_addr) == ad_low(13'h124 + (13)'(i0) * 13'h100)) begin
+                readback_data_var[ad_hi(13'h124 + (13)'(i0) * 13'h100)][7:0] = hwif_in.mgr[i0].mgr_status1.rd_outstanding.next;
+                readback_data_var[ad_hi(13'h124 + (13)'(i0) * 13'h100)][15:8] = hwif_in.mgr[i0].mgr_status1.wr_outstanding.next;
+                readback_data_var[ad_hi(13'h124 + (13)'(i0) * 13'h100)][31] = hwif_in.mgr[i0].mgr_status1.idle.next;
             end
-            if(rd_mux_addr == 13'h128 + (13)'(i0) * 13'h100) begin
-                readback_data_var[31:0] = hwif_in.mgr[i0].rd_tb_level.value.next;
+            if(ad_low(rd_mux_addr) == ad_low(13'h128 + (13)'(i0) * 13'h100)) begin
+                readback_data_var[ad_hi(13'h128 + (13)'(i0) * 13'h100)][31:0] = hwif_in.mgr[i0].rd_tb_level.value.next;
             end
-            if(rd_mux_addr == 13'h12c + (13)'(i0) * 13'h100) begin
-                readback_data_var[31:0] = hwif_in.mgr[i0].wr_tb_level.value.next;
+            if(ad_low(rd_mux_addr) == ad_low(13'h12c + (13)'(i0) * 13'h100)) begin
+                readback_data_var[ad_hi(13'h12c + (13)'(i0) * 13'h100)][31:0] = hwif_in.mgr[i0].wr_tb_level.value.next;
             end
-            if(rd_mux_addr == 13'h140 + (13)'(i0) * 13'h100) begin
-                readback_data_var[31:0] = hwif_in.mgr[i0].rd_reqs_lo.value.next;
+            if(ad_low(rd_mux_addr) == ad_low(13'h140 + (13)'(i0) * 13'h100)) begin
+                readback_data_var[ad_hi(13'h140 + (13)'(i0) * 13'h100)] = hwif_in.mgr[i0].rd_reqs_lo.rd_data;
             end
-            if(rd_mux_addr == 13'h144 + (13)'(i0) * 13'h100) begin
-                readback_data_var[31:0] = hwif_in.mgr[i0].rd_reqs_hi.value.next;
+            if(ad_low(rd_mux_addr) == ad_low(13'h144 + (13)'(i0) * 13'h100)) begin
+                readback_data_var[ad_hi(13'h144 + (13)'(i0) * 13'h100)] = hwif_in.mgr[i0].rd_reqs_hi.rd_data;
             end
-            if(rd_mux_addr == 13'h148 + (13)'(i0) * 13'h100) begin
-                readback_data_var[31:0] = hwif_in.mgr[i0].rd_bytes_lo.value.next;
+            if(ad_low(rd_mux_addr) == ad_low(13'h148 + (13)'(i0) * 13'h100)) begin
+                readback_data_var[ad_hi(13'h148 + (13)'(i0) * 13'h100)] = hwif_in.mgr[i0].rd_bytes_lo.rd_data;
             end
-            if(rd_mux_addr == 13'h14c + (13)'(i0) * 13'h100) begin
-                readback_data_var[31:0] = hwif_in.mgr[i0].rd_bytes_hi.value.next;
+            if(ad_low(rd_mux_addr) == ad_low(13'h14c + (13)'(i0) * 13'h100)) begin
+                readback_data_var[ad_hi(13'h14c + (13)'(i0) * 13'h100)] = hwif_in.mgr[i0].rd_bytes_hi.rd_data;
             end
-            if(rd_mux_addr == 13'h150 + (13)'(i0) * 13'h100) begin
-                readback_data_var[31:0] = hwif_in.mgr[i0].rd_occ_acc_lo.value.next;
+            if(ad_low(rd_mux_addr) == ad_low(13'h150 + (13)'(i0) * 13'h100)) begin
+                readback_data_var[ad_hi(13'h150 + (13)'(i0) * 13'h100)] = hwif_in.mgr[i0].rd_occ_acc_lo.rd_data;
             end
-            if(rd_mux_addr == 13'h154 + (13)'(i0) * 13'h100) begin
-                readback_data_var[31:0] = hwif_in.mgr[i0].rd_occ_acc_hi.value.next;
+            if(ad_low(rd_mux_addr) == ad_low(13'h154 + (13)'(i0) * 13'h100)) begin
+                readback_data_var[ad_hi(13'h154 + (13)'(i0) * 13'h100)] = hwif_in.mgr[i0].rd_occ_acc_hi.rd_data;
             end
-            if(rd_mux_addr == 13'h158 + (13)'(i0) * 13'h100) begin
-                readback_data_var[31:0] = hwif_in.mgr[i0].rd_queue_acc_lo.value.next;
+            if(ad_low(rd_mux_addr) == ad_low(13'h158 + (13)'(i0) * 13'h100)) begin
+                readback_data_var[ad_hi(13'h158 + (13)'(i0) * 13'h100)] = hwif_in.mgr[i0].rd_queue_acc_lo.rd_data;
             end
-            if(rd_mux_addr == 13'h15c + (13)'(i0) * 13'h100) begin
-                readback_data_var[31:0] = hwif_in.mgr[i0].rd_queue_acc_hi.value.next;
+            if(ad_low(rd_mux_addr) == ad_low(13'h15c + (13)'(i0) * 13'h100)) begin
+                readback_data_var[ad_hi(13'h15c + (13)'(i0) * 13'h100)] = hwif_in.mgr[i0].rd_queue_acc_hi.rd_data;
             end
-            if(rd_mux_addr == 13'h160 + (13)'(i0) * 13'h100) begin
-                readback_data_var[31:0] = hwif_in.mgr[i0].rd_stall_down_lo.value.next;
+            if(ad_low(rd_mux_addr) == ad_low(13'h160 + (13)'(i0) * 13'h100)) begin
+                readback_data_var[ad_hi(13'h160 + (13)'(i0) * 13'h100)] = hwif_in.mgr[i0].rd_stall_down_lo.rd_data;
             end
-            if(rd_mux_addr == 13'h164 + (13)'(i0) * 13'h100) begin
-                readback_data_var[31:0] = hwif_in.mgr[i0].rd_stall_down_hi.value.next;
+            if(ad_low(rd_mux_addr) == ad_low(13'h164 + (13)'(i0) * 13'h100)) begin
+                readback_data_var[ad_hi(13'h164 + (13)'(i0) * 13'h100)] = hwif_in.mgr[i0].rd_stall_down_hi.rd_data;
             end
-            if(rd_mux_addr == 13'h168 + (13)'(i0) * 13'h100) begin
-                readback_data_var[31:0] = hwif_in.mgr[i0].rd_stall_limit_lo.value.next;
+            if(ad_low(rd_mux_addr) == ad_low(13'h168 + (13)'(i0) * 13'h100)) begin
+                readback_data_var[ad_hi(13'h168 + (13)'(i0) * 13'h100)] = hwif_in.mgr[i0].rd_stall_limit_lo.rd_data;
             end
-            if(rd_mux_addr == 13'h16c + (13)'(i0) * 13'h100) begin
-                readback_data_var[31:0] = hwif_in.mgr[i0].rd_stall_limit_hi.value.next;
+            if(ad_low(rd_mux_addr) == ad_low(13'h16c + (13)'(i0) * 13'h100)) begin
+                readback_data_var[ad_hi(13'h16c + (13)'(i0) * 13'h100)] = hwif_in.mgr[i0].rd_stall_limit_hi.rd_data;
             end
-            if(rd_mux_addr == 13'h170 + (13)'(i0) * 13'h100) begin
-                readback_data_var[31:0] = hwif_in.mgr[i0].rd_stall_budget_lo.value.next;
+            if(ad_low(rd_mux_addr) == ad_low(13'h170 + (13)'(i0) * 13'h100)) begin
+                readback_data_var[ad_hi(13'h170 + (13)'(i0) * 13'h100)] = hwif_in.mgr[i0].rd_stall_budget_lo.rd_data;
             end
-            if(rd_mux_addr == 13'h174 + (13)'(i0) * 13'h100) begin
-                readback_data_var[31:0] = hwif_in.mgr[i0].rd_stall_budget_hi.value.next;
+            if(ad_low(rd_mux_addr) == ad_low(13'h174 + (13)'(i0) * 13'h100)) begin
+                readback_data_var[ad_hi(13'h174 + (13)'(i0) * 13'h100)] = hwif_in.mgr[i0].rd_stall_budget_hi.rd_data;
             end
-            if(rd_mux_addr == 13'h178 + (13)'(i0) * 13'h100) begin
-                readback_data_var[31:0] = hwif_in.mgr[i0].rd_stall_arb_lo.value.next;
+            if(ad_low(rd_mux_addr) == ad_low(13'h178 + (13)'(i0) * 13'h100)) begin
+                readback_data_var[ad_hi(13'h178 + (13)'(i0) * 13'h100)] = hwif_in.mgr[i0].rd_stall_arb_lo.rd_data;
             end
-            if(rd_mux_addr == 13'h17c + (13)'(i0) * 13'h100) begin
-                readback_data_var[31:0] = hwif_in.mgr[i0].rd_stall_arb_hi.value.next;
+            if(ad_low(rd_mux_addr) == ad_low(13'h17c + (13)'(i0) * 13'h100)) begin
+                readback_data_var[ad_hi(13'h17c + (13)'(i0) * 13'h100)] = hwif_in.mgr[i0].rd_stall_arb_hi.rd_data;
             end
-            if(rd_mux_addr == 13'h180 + (13)'(i0) * 13'h100) begin
-                readback_data_var[31:0] = hwif_in.mgr[i0].rd_head_wait_max.value.next;
+            if(ad_low(rd_mux_addr) == ad_low(13'h180 + (13)'(i0) * 13'h100)) begin
+                readback_data_var[ad_hi(13'h180 + (13)'(i0) * 13'h100)] = hwif_in.mgr[i0].rd_head_wait_max.rd_data;
             end
-            if(rd_mux_addr == 13'h1a0 + (13)'(i0) * 13'h100) begin
-                readback_data_var[31:0] = hwif_in.mgr[i0].wr_reqs_lo.value.next;
+            if(ad_low(rd_mux_addr) == ad_low(13'h1a0 + (13)'(i0) * 13'h100)) begin
+                readback_data_var[ad_hi(13'h1a0 + (13)'(i0) * 13'h100)] = hwif_in.mgr[i0].wr_reqs_lo.rd_data;
             end
-            if(rd_mux_addr == 13'h1a4 + (13)'(i0) * 13'h100) begin
-                readback_data_var[31:0] = hwif_in.mgr[i0].wr_reqs_hi.value.next;
+            if(ad_low(rd_mux_addr) == ad_low(13'h1a4 + (13)'(i0) * 13'h100)) begin
+                readback_data_var[ad_hi(13'h1a4 + (13)'(i0) * 13'h100)] = hwif_in.mgr[i0].wr_reqs_hi.rd_data;
             end
-            if(rd_mux_addr == 13'h1a8 + (13)'(i0) * 13'h100) begin
-                readback_data_var[31:0] = hwif_in.mgr[i0].wr_bytes_lo.value.next;
+            if(ad_low(rd_mux_addr) == ad_low(13'h1a8 + (13)'(i0) * 13'h100)) begin
+                readback_data_var[ad_hi(13'h1a8 + (13)'(i0) * 13'h100)] = hwif_in.mgr[i0].wr_bytes_lo.rd_data;
             end
-            if(rd_mux_addr == 13'h1ac + (13)'(i0) * 13'h100) begin
-                readback_data_var[31:0] = hwif_in.mgr[i0].wr_bytes_hi.value.next;
+            if(ad_low(rd_mux_addr) == ad_low(13'h1ac + (13)'(i0) * 13'h100)) begin
+                readback_data_var[ad_hi(13'h1ac + (13)'(i0) * 13'h100)] = hwif_in.mgr[i0].wr_bytes_hi.rd_data;
             end
-            if(rd_mux_addr == 13'h1b0 + (13)'(i0) * 13'h100) begin
-                readback_data_var[31:0] = hwif_in.mgr[i0].wr_occ_acc_lo.value.next;
+            if(ad_low(rd_mux_addr) == ad_low(13'h1b0 + (13)'(i0) * 13'h100)) begin
+                readback_data_var[ad_hi(13'h1b0 + (13)'(i0) * 13'h100)] = hwif_in.mgr[i0].wr_occ_acc_lo.rd_data;
             end
-            if(rd_mux_addr == 13'h1b4 + (13)'(i0) * 13'h100) begin
-                readback_data_var[31:0] = hwif_in.mgr[i0].wr_occ_acc_hi.value.next;
+            if(ad_low(rd_mux_addr) == ad_low(13'h1b4 + (13)'(i0) * 13'h100)) begin
+                readback_data_var[ad_hi(13'h1b4 + (13)'(i0) * 13'h100)] = hwif_in.mgr[i0].wr_occ_acc_hi.rd_data;
             end
-            if(rd_mux_addr == 13'h1b8 + (13)'(i0) * 13'h100) begin
-                readback_data_var[31:0] = hwif_in.mgr[i0].wr_queue_acc_lo.value.next;
+            if(ad_low(rd_mux_addr) == ad_low(13'h1b8 + (13)'(i0) * 13'h100)) begin
+                readback_data_var[ad_hi(13'h1b8 + (13)'(i0) * 13'h100)] = hwif_in.mgr[i0].wr_queue_acc_lo.rd_data;
             end
-            if(rd_mux_addr == 13'h1bc + (13)'(i0) * 13'h100) begin
-                readback_data_var[31:0] = hwif_in.mgr[i0].wr_queue_acc_hi.value.next;
+            if(ad_low(rd_mux_addr) == ad_low(13'h1bc + (13)'(i0) * 13'h100)) begin
+                readback_data_var[ad_hi(13'h1bc + (13)'(i0) * 13'h100)] = hwif_in.mgr[i0].wr_queue_acc_hi.rd_data;
             end
-            if(rd_mux_addr == 13'h1c0 + (13)'(i0) * 13'h100) begin
-                readback_data_var[31:0] = hwif_in.mgr[i0].wr_stall_down_lo.value.next;
+            if(ad_low(rd_mux_addr) == ad_low(13'h1c0 + (13)'(i0) * 13'h100)) begin
+                readback_data_var[ad_hi(13'h1c0 + (13)'(i0) * 13'h100)] = hwif_in.mgr[i0].wr_stall_down_lo.rd_data;
             end
-            if(rd_mux_addr == 13'h1c4 + (13)'(i0) * 13'h100) begin
-                readback_data_var[31:0] = hwif_in.mgr[i0].wr_stall_down_hi.value.next;
+            if(ad_low(rd_mux_addr) == ad_low(13'h1c4 + (13)'(i0) * 13'h100)) begin
+                readback_data_var[ad_hi(13'h1c4 + (13)'(i0) * 13'h100)] = hwif_in.mgr[i0].wr_stall_down_hi.rd_data;
             end
-            if(rd_mux_addr == 13'h1c8 + (13)'(i0) * 13'h100) begin
-                readback_data_var[31:0] = hwif_in.mgr[i0].wr_stall_limit_lo.value.next;
+            if(ad_low(rd_mux_addr) == ad_low(13'h1c8 + (13)'(i0) * 13'h100)) begin
+                readback_data_var[ad_hi(13'h1c8 + (13)'(i0) * 13'h100)] = hwif_in.mgr[i0].wr_stall_limit_lo.rd_data;
             end
-            if(rd_mux_addr == 13'h1cc + (13)'(i0) * 13'h100) begin
-                readback_data_var[31:0] = hwif_in.mgr[i0].wr_stall_limit_hi.value.next;
+            if(ad_low(rd_mux_addr) == ad_low(13'h1cc + (13)'(i0) * 13'h100)) begin
+                readback_data_var[ad_hi(13'h1cc + (13)'(i0) * 13'h100)] = hwif_in.mgr[i0].wr_stall_limit_hi.rd_data;
             end
-            if(rd_mux_addr == 13'h1d0 + (13)'(i0) * 13'h100) begin
-                readback_data_var[31:0] = hwif_in.mgr[i0].wr_stall_budget_lo.value.next;
+            if(ad_low(rd_mux_addr) == ad_low(13'h1d0 + (13)'(i0) * 13'h100)) begin
+                readback_data_var[ad_hi(13'h1d0 + (13)'(i0) * 13'h100)] = hwif_in.mgr[i0].wr_stall_budget_lo.rd_data;
             end
-            if(rd_mux_addr == 13'h1d4 + (13)'(i0) * 13'h100) begin
-                readback_data_var[31:0] = hwif_in.mgr[i0].wr_stall_budget_hi.value.next;
+            if(ad_low(rd_mux_addr) == ad_low(13'h1d4 + (13)'(i0) * 13'h100)) begin
+                readback_data_var[ad_hi(13'h1d4 + (13)'(i0) * 13'h100)] = hwif_in.mgr[i0].wr_stall_budget_hi.rd_data;
             end
-            if(rd_mux_addr == 13'h1d8 + (13)'(i0) * 13'h100) begin
-                readback_data_var[31:0] = hwif_in.mgr[i0].wr_stall_arb_lo.value.next;
+            if(ad_low(rd_mux_addr) == ad_low(13'h1d8 + (13)'(i0) * 13'h100)) begin
+                readback_data_var[ad_hi(13'h1d8 + (13)'(i0) * 13'h100)] = hwif_in.mgr[i0].wr_stall_arb_lo.rd_data;
             end
-            if(rd_mux_addr == 13'h1dc + (13)'(i0) * 13'h100) begin
-                readback_data_var[31:0] = hwif_in.mgr[i0].wr_stall_arb_hi.value.next;
+            if(ad_low(rd_mux_addr) == ad_low(13'h1dc + (13)'(i0) * 13'h100)) begin
+                readback_data_var[ad_hi(13'h1dc + (13)'(i0) * 13'h100)] = hwif_in.mgr[i0].wr_stall_arb_hi.rd_data;
             end
-            if(rd_mux_addr == 13'h1e0 + (13)'(i0) * 13'h100) begin
-                readback_data_var[31:0] = hwif_in.mgr[i0].wr_stall_wdata_lo.value.next;
+            if(ad_low(rd_mux_addr) == ad_low(13'h1e0 + (13)'(i0) * 13'h100)) begin
+                readback_data_var[ad_hi(13'h1e0 + (13)'(i0) * 13'h100)] = hwif_in.mgr[i0].wr_stall_wdata_lo.rd_data;
             end
-            if(rd_mux_addr == 13'h1e4 + (13)'(i0) * 13'h100) begin
-                readback_data_var[31:0] = hwif_in.mgr[i0].wr_stall_wdata_hi.value.next;
+            if(ad_low(rd_mux_addr) == ad_low(13'h1e4 + (13)'(i0) * 13'h100)) begin
+                readback_data_var[ad_hi(13'h1e4 + (13)'(i0) * 13'h100)] = hwif_in.mgr[i0].wr_stall_wdata_hi.rd_data;
             end
-            if(rd_mux_addr == 13'h1e8 + (13)'(i0) * 13'h100) begin
-                readback_data_var[31:0] = hwif_in.mgr[i0].wr_head_wait_max.value.next;
+            if(ad_low(rd_mux_addr) == ad_low(13'h1e8 + (13)'(i0) * 13'h100)) begin
+                readback_data_var[ad_hi(13'h1e8 + (13)'(i0) * 13'h100)] = hwif_in.mgr[i0].wr_head_wait_max.rd_data;
             end
         end
-        readback_data = readback_data_var;
-        readback_done = decoded_req & ~decoded_req_is_wr;
+        readback_data_rt_c = readback_data_var;
+    end
+
+    logic [31:0] readback_data_rt[64];
+    logic readback_done_rt;
+    logic readback_err_rt;
+    logic [12:0] readback_addr_rt;
+    always_ff @(posedge clk) begin
+        if(~rst_n) begin
+            for(int i=0; i<64; i++) readback_data_rt[i] <= '0;
+            readback_done_rt <= '0;
+            readback_err_rt <= '0;
+            readback_addr_rt <= '0;
+        end else begin
+            readback_data_rt <= readback_data_rt_c;
+            readback_err_rt <= decoded_err;
+            readback_done_rt <= decoded_req & ~decoded_req_is_wr & ~decoded_req_is_external;
+            readback_addr_rt <= rd_mux_addr;
+        end
+    end
+
+
+
+    // readback stage 2
+    always_comb begin
+        readback_data = readback_data_rt[readback_addr_rt[12:7]];
+        readback_done = readback_done_rt;
         readback_err = '0;
     end
 
-    assign cpuif_rd_ack = readback_done;
+    assign external_rd_ack = readback_external_rd_ack;
+    assign cpuif_rd_ack = readback_done | readback_external_rd_ack;
     assign cpuif_rd_data = readback_data;
     assign cpuif_rd_err = readback_err;
 endmodule

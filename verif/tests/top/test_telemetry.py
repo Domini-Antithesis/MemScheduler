@@ -6,7 +6,11 @@
 # snapshot-and-clear commands divides the traffic into gapless intervals:
 # their requests and bytes add up to what the downstream port saw. Further
 # snapshots land in cycles with a write head-of-line stall, where a counter
-# that took that stall one cycle early or late would differ.
+# that took that stall one cycle early or late would differ. Pairs of
+# commands written back to back make the second wait for the first's sweep,
+# and the snapshot read after them still equals the bench's count.
+# A read made during a sweep of the counter the sweep writes last must wait
+# for that write.
 # T-TEL-1, the same comparison at the end of every top-level test, is in
 # verif/tb/telemetry.py and runs from TopBench.drain().
 # Requirements: FR-25, NFR-13
@@ -14,11 +18,12 @@
 from __future__ import annotations
 
 import random
+from dataclasses import replace
 from typing import Any
 
 import cocotb
 import pytest
-from cocotb.triggers import ClockCycles, RisingEdge
+from cocotb.triggers import ClockCycles, FallingEdge, RisingEdge
 
 from verif.tb import telemetry, top
 from verif.tb.models.downstream import Profile
@@ -29,6 +34,9 @@ from verif.tb.workload import Mix, Workload
 MODULE = "verif.tests.top.test_telemetry"
 TRANSACTIONS = 3_000  # per phase, over all managers
 COMMANDS = ("snapshot", "clear", "both")
+# Back-to-back pairs: the second waits for the first's sweep. A snapshot and a
+# clear that wait together act as both (the snapshot first).
+PAIRS = (("snapshot", "snapshot"), ("clear", "snapshot"), ("snapshot", "clear"), ("both", "both"))
 
 # Back-pressure on every downstream channel makes DOWN stalls; manager 0's
 # outstanding caps make LIMIT stalls, manager 1's token buckets BUDGET stalls,
@@ -55,7 +63,11 @@ async def configure(bench: TopBench) -> None:
     await csr.update("mgr_limit", 0, rd_limit=1, wr_limit=1)
     await csr.update("reg_period", period=16)
     for d in ("rd", "wr"):
-        await csr.update(f"{d}_tb_rate", 1, rate=64)
+        # 1 byte per cycle, below anything manager 1 asks for on any
+        # configuration (a small read buffer's credits, CFG-NPOT, hold reads
+        # under 4): its bursts of up to 128 bytes keep the 256-byte bucket
+        # running dry in both directions.
+        await csr.update(f"{d}_tb_rate", 1, rate=16)
         await csr.update(f"{d}_tb_cap", 1, cap=256)
         await csr.update("mgr_ctrl", 1, **{f"{d}_tb_en": 1})
     await csr.update("mgr_ctrl", 2 % bench.n, wgate_en=0)
@@ -94,10 +106,105 @@ async def commands_during(
     return snaps
 
 
-async def snapshots_in_stalls(bench: TopBench, run: Any, wanted: int = 5) -> int:
+def command_word(bench: TopBench, kind: str) -> int:
+    """The CMD word for a command of COMMANDS."""
+    field = bench.csr.register("cmd").field
+    word = field("snapshot").put(1) if kind in ("snapshot", "both") else 0
+    return word | (field("clear").put(1) if kind in ("clear", "both") else 0)
+
+
+async def commands_while_busy(bench: TopBench, rng: random.Random, run: Any) -> tuple[int, int]:
+    """Run `run` while writing pairs of commands back to back, so that the
+    second waits in the glue for the first one's sweep; after each pair, read
+    the snapshot and compare it. Return the pairs written and how many second
+    commands waited."""
+    dut, csr = bench.dut, bench.csr
+    csr_block = dut.u_dut.u_csr
+    pairs = held = 0
+
+    async def watch() -> None:
+        nonlocal held
+        was = False
+        while True:
+            await RisingEdge(dut.aclk)
+            now = bool(int(csr_block.held_snap_q.value) or int(csr_block.held_clr_q.value))
+            held += now and not was
+            was = now
+
+    watcher = cocotb.start_soon(watch())
+    task = cocotb.start_soon(run)
+    width = bench.cfg["COUNTER_WIDTH"]
+    while not task.done():
+        await ClockCycles(dut.aclk, rng.randint(50, 500))
+        if task.done():
+            break
+        first, second = PAIRS[pairs % len(PAIRS)]  # every kind, in turn
+        await csr.write("cmd", command_word(bench, first))
+        await csr.write("cmd", command_word(bench, second))
+        pairs += 1
+        actual = await telemetry.read_snapshot(csr, bench.n)
+        expected = telemetry.reference(dut, bench.n)
+        telemetry.compare(actual, expected, width, f"T-TEL-2 {first} then {second}")
+    await task
+    watcher.cancel()
+    return pairs, held
+
+
+async def last_slot_reads(bench: TopBench, rng: random.Random, run: Any) -> tuple[int, int]:
+    """Run `run` while taking snapshots and reading, during each sweep, the
+    counter that the sweep writes last: the one flushed in the command's own
+    cycle. The read is released when telemetry stops being busy, and must
+    return the new snapshot. Returns the reads made and how many returned a
+    value that the snapshot had changed, where a read released one cycle
+    early would have seen the old one."""
+    dut, csr = bench.dut, bench.csr
+    tel = dut.u_dut.u_core.gen_telemetry.u_telemetry
+    mask = (1 << 32) - 1
+    reads = changed = 0
+    slot = -1
+
+    async def command_slot() -> None:
+        nonlocal slot
+        while True:
+            await FallingEdge(dut.aclk)  # mid-cycle: the cycle's values
+            if int(tel.cmd.value):
+                slot = int(tel.slot_q.value)
+                return
+
+    task = cocotb.start_soon(run)
+    while not task.done():
+        await ClockCycles(dut.aclk, rng.randint(50, 300))
+        if task.done():
+            break
+        before = telemetry.reference(dut, bench.n)
+        watcher = cocotb.start_soon(command_slot())
+        await csr.write("cmd", command_word(bench, "snapshot"))
+        await watcher
+        mgr, rest = divmod(slot, 2 * len(telemetry.COUNTERS))
+        d, c = divmod(rest, len(telemetry.COUNTERS))
+        direction, name = DIRECTIONS[d], telemetry.COUNTERS[c]
+        if name not in telemetry.present(direction):
+            continue  # the read direction's write-data stall: no register
+        got = await csr.read(f"{direction}_{name}_lo", mgr)
+        after = telemetry.reference(dut, bench.n)
+        want = after.managers[mgr][direction][name] & mask
+        assert got == want, (
+            f"manager {mgr} {direction.upper()}_{name.upper()}_LO, written last by the sweep, "
+            f"read {got}, expected {want}"
+        )
+        reads += 1
+        changed += want != before.managers[mgr][direction][name] & mask
+    await task
+    return reads, changed
+
+
+async def snapshots_in_stalls(
+    bench: TopBench, run: Any, wanted: int = 5
+) -> tuple[int, list[Snapshot]]:
     """Run `run` and, whenever a write head-of-line stall begins, take a
     snapshot and compare it; return how many snapshot commands reached
-    telemetry in a cycle with the stall."""
+    telemetry in a cycle with the stall, and the snapshots read."""
+    snaps: list[Snapshot] = []
     dut = bench.dut
     core, csr_block = dut.u_dut.u_core, dut.u_dut.u_csr
     landed = 0
@@ -114,10 +221,12 @@ async def snapshots_in_stalls(bench: TopBench, run: Any, wanted: int = 5) -> int
     while not task.done() and landed < wanted:
         await RisingEdge(dut.aclk)
         if int(core.w_hol_stall.value):
-            await command(bench, "snapshot")
+            snap = await command(bench, "snapshot")
+            assert snap is not None
+            snaps.append(snap)
     await task
     watcher.cancel()
-    return landed
+    return landed, snaps
 
 
 def totals(snaps: list[Snapshot], n: int) -> Snapshot:
@@ -147,8 +256,12 @@ async def tel_2_snapshot_and_clear(dut: Any) -> None:
 
     # Phase 1: gapless intervals. Clear first, so that the intervals cover
     # every request: the configuration writes above issued none.
+    # Reading a snapshot takes longer with more managers (36 words each), so
+    # the phases that read one after every command have traffic that grows
+    # with them, to leave room for several commands.
+    scale = max(1, bench.n // 4)
     await command(bench, "both")
-    intervals = await commands_during(bench, rng, workload.run(per_manager), ("both",))
+    intervals = await commands_during(bench, rng, workload.run(per_manager * scale), ("both",))
     await bench.drain(check_telemetry=False)
     intervals.append(await command(bench, "both"))
     issued = bench.scoreboard.issued()
@@ -167,23 +280,39 @@ async def tel_2_snapshot_and_clear(dut: Any) -> None:
     snaps = await commands_during(bench, rng, workload.run(per_manager), COMMANDS)
     await bench.drain()  # T-TEL-1 once more, after clears
 
+    # Phase 2b: a command written while telemetry is busy with the last one's
+    # sweep waits for it; every second command of a pair must have waited.
+    pairs, held = await commands_while_busy(bench, rng, workload.run(per_manager // 2 * scale))
+    await bench.drain()
+    assert pairs >= len(PAIRS), f"only {pairs} pairs of commands"
+    assert held == pairs, f"{held} of {pairs} second commands waited for a sweep"
+
+    # Phase 2c: the counter each sweep writes last, read during the sweep.
+    reads, changed = await last_slot_reads(bench, rng, workload.run(per_manager // 2))
+    await bench.drain()
+    assert changed >= 5, f"only {changed} of {reads} last-slot reads saw a changed value"
+
     # Phase 3: snapshots while the W channel waits on a head-of-line stall.
-    landed = await snapshots_in_stalls(bench, workload.run(per_manager))
+    # Manager 2 alone (gating off) writes with data 24 to 48 cycles behind
+    # each address: each write holds the W channel that long, much longer
+    # than a command takes to reach telemetry, with any number of managers.
+    stalling = Workload(bench, rng, replace(MIX, reads=0.0, open=2, w_delays=(24, 48)))
+    landed, stall_snaps = await snapshots_in_stalls(bench, stalling.run(40, managers=[2 % bench.n]))
     await bench.drain()
     assert landed, "no snapshot landed in a write head-of-line stall"
 
     # Every counter was exercised: each kind of stall, the head-wait
     # maximum and write head-of-line stalls occurred.
-    seen = totals(intervals + snaps, bench.n)
+    seen = totals(intervals + snaps + stall_snaps, bench.n)
     for d in DIRECTIONS:
         for name in telemetry.present(d):
             if not any(seen.managers[m][d][name] for m in range(bench.n)):
                 raise AssertionError(f"{d.upper()}_{name.upper()} stayed 0 for every manager")
     assert seen.w_hol_stall, "W_HOL_STALL stayed 0"
     cocotb.log.info(
-        "%d intervals, %d more snapshots, %d in a W head-of-line stall; %d cycles counted in "
-        "the gapless phase",
-        len(intervals), len(snaps), landed, whole.cycles,
+        "%d intervals, %d more snapshots, %d pairs of commands, %d in a W head-of-line stall; "
+        "%d cycles counted in the gapless phase",
+        len(intervals), len(snaps), pairs, landed, whole.cycles,
     )  # fmt: skip
 
 

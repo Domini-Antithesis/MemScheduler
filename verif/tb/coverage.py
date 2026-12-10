@@ -1,6 +1,6 @@
 # Copyright (c) 2026 The MemScheduler authors
 #
-# coverage: the functional coverage model. Bins seen on the ports are
+# coverage: the functional coverage. Bins seen on the ports are
 # counted here from the handshakes the port monitors report; bins that need
 # internal state come from tb_coverage in the wrapper, read at the end of the
 # test. Each test writes coverage.json in its run directory; tools/coverage.py
@@ -54,15 +54,24 @@ def expected_bins(params: dict[str, int]) -> list[str]:
     bins += [f"queue.aw.level{lvl}" for lvl in range(params["AW_QUEUE_DEPTH"] + 1)]
     bins += ["queue.w.full"]
     bins += ["write_data.before_aw", "write_data.with_aw", "write_data.after_aw"]
-    if params["R_BUF_DEPTH"] > 0:
+    # A read is oversized when it is longer than the read buffer: possible
+    # only with a buffer, and one shorter than the longest burst (256 beats).
+    if 0 < params["R_BUF_DEPTH"] < 256:
         bins += ["oversized_read"]
     # A response ID with a manager prefix of N or more exists only when N is
     # not a power of two: otherwise every prefix names a manager.
     id_errors_possible = n & (n - 1) != 0
     bins += [f"error.{e}" for e in ERRORS if id_errors_possible or "id_invalid" not in e]
-    bins += ["r_interleave.managers", "r_interleave.ids"]
+    # Interleaving across IDs is within one manager: it needs two reads open.
+    bins += ["r_interleave.managers"]
+    if params["MAX_RD_OUTSTANDING"] > 1:
+        bins += ["r_interleave.ids"]
     if params["TELEMETRY_EN"]:
-        bins += ["telemetry.snapshot_and_clear"]
+        bins += [
+            "telemetry.snapshot_and_clear",
+            "telemetry.command_held",
+            "telemetry.read_held",
+        ]
     bins += ["drain_during_traffic", "reset_during_traffic"]
     return bins
 
@@ -178,8 +187,18 @@ class Coverage:
         for k, name in enumerate(ERRORS):
             if bit(errors, k):
                 hits[f"error.{name}"] += 1
+        # The control port takes a snapshot-and-clear command in every
+        # configuration, but it reaches counters only where telemetry exists.
+        if params["TELEMETRY_EN"] and int(cov.snapshot_and_clear_seen.value):
+            hits["telemetry.snapshot_and_clear"] += 1
+        if params["TELEMETRY_EN"]:
+            for signal, name in (
+                ("command_held_seen", "telemetry.command_held"),
+                ("read_held_seen", "telemetry.read_held"),
+            ):
+                if int(getattr(cov, signal).value):
+                    hits[name] += 1
         for signal, name in (
-            ("snapshot_and_clear_seen", "telemetry.snapshot_and_clear"),
             ("drain_busy_seen", "drain_during_traffic"),
             ("reset_busy_seen", "reset_during_traffic"),
         ):

@@ -1,10 +1,12 @@
 # Copyright (c) 2026 The MemScheduler authors
 #
-# Regulation, isolation and control, on the project's own manager models.
+# Regulation, isolation and control, on the own manager models.
 #   T-REG-1  Each outstanding cap 0 … MAX (and 255, which acts as MAX) under
 #            saturation against a slow memory: on the downstream port a
 #            manager never has more reads or writes open than its cap, reaches
-#            it and stays there; cap 0 lets nothing through until raised.
+#            it and stays there; cap 0 lets nothing through until raised. The
+#            memory's latency grows with N × MAX, so that every manager can
+#            hold its cap at once within the port's one commit per cycle.
 #   T-REG-2  Token bucket, reads on manager 0 and writes on manager 1. Floods
 #            after idle gaps, then sustained demand. Over every window of the
 #            downstream requests, bytes ≤ CAP + RATE × ⌈cycles / PERIOD⌉ +
@@ -12,14 +14,18 @@
 #            reach CAP − 2 × RATE above the refill. The sustained rate is within
 #            1 % of RATE / PERIOD. The bucket level reads CAP after a gap.
 #   T-W-7    Manager 0 withholds the data of its first write while the others
-#            write. Gating on: the W mux never waits for data (the signal the
-#            W_HOL_STALL counter counts, read from the hierarchy), the
-#            others finish before manager 0 sends a beat, and
-#            no downstream W burst has an idle cycle inside it. Gating off: the
-#            stall is measured, and the others wait behind manager 0.
+#            write, for twice the beats the others send (at least 400
+#            cycles), so that their writes fit in the window. Gating on: the
+#            W mux never waits for data, the others finish before manager 0
+#            sends a beat, and no downstream W burst has an idle cycle inside
+#            it. Gating off: the stall is measured, and the others wait behind
+#            manager 0. The stall is counted from the W mux's signal in the
+#            hierarchy, and with telemetry the W_HOL_STALL counter over each
+#            phase must equal that count.
 #   T-ISO-2  Manager 0 holds RREADY low for 6 000 cycles; every burst fits in
 #            R_BUF_DEPTH. Downstream RVALID never waits for RREADY, and the
-#            other managers finish all their traffic meanwhile.
+#            other managers finish all their traffic meanwhile: about 360
+#            transactions of up to 32 beats in all, on every configuration.
 #   T-ISO-3  Manager 0 reads bursts longer than R_BUF_DEPTH and accepts R
 #            beats one cycle in five. Nothing is lost, the flow control
 #            engages (downstream RREADY falls), and an oversized burst has no
@@ -37,13 +43,14 @@ from __future__ import annotations
 import random
 from collections import Counter
 from collections.abc import Awaitable, Callable
+from dataclasses import replace
 from typing import Any
 
 import cocotb
 import pytest
 from cocotb.triggers import ClockCycles, FallingEdge, ReadOnly
 
-from verif.tb import top
+from verif.tb import telemetry, top
 from verif.tb.models.downstream import INCR, INTERLEAVE, Profile
 from verif.tb.models.upstream import Transaction, held_low, random_ready
 from verif.tb.monitors.axi import BResp, Handshake, PortMonitor, RBeat, Request, WBeat
@@ -147,19 +154,39 @@ async def poll(bench: TopBench, condition: Callable[[], Awaitable[bool]], what: 
 
 # --- T-REG-1 -------------------------------------------------------------------
 
-WINDOW = 400  # cycles each round of caps is observed
+WINDOW = 400  # cycles each round of caps is observed, at least
+
+
+def cap_scenario(cfg: dict[str, int]) -> tuple[Profile, int, int]:
+    """The memory, observation window and requests per manager and direction
+    with which every manager can hold its cap at once. Holding cap c against
+    latency L takes c / L commits per cycle, and the downstream port commits
+    at most one per cycle and direction: with L = 2 × N × the largest cap, all
+    managers together need at most half of that."""
+    largest = max(cfg["MAX_RD_OUTSTANDING"], cfg["MAX_WR_OUTSTANDING"])
+    open_at_once = cfg["NUM_MANAGERS"] * largest
+    latency = max(40, 2 * open_at_once)
+    window = max(WINDOW, 4 * latency)
+    memory = replace(
+        SLOW_MEMORY,
+        read_latency=latency,
+        write_latency=latency,
+        max_reads=max(256, open_at_once),
+        max_writes=max(256, open_at_once),
+    )
+    return memory, window, largest * (window // latency + 2) + 4  # enough to stay at the cap
 
 
 @cocotb.test(timeout_time=20, timeout_unit="ms")
 async def reg_1_outstanding_cap(dut: Any) -> None:
     rng = random.Random(cocotb.RANDOM_SEED)
-    bench = TopBench(dut, rng, profile=SLOW_MEMORY, own_managers=True)
+    memory, window, per_direction = cap_scenario(top.config())
+    bench = TopBench(dut, rng, profile=memory, own_managers=True)
     observer = Observer(bench)
     await bench.start()
     n, size = bench.n, full_size(bench)
     maximum = {"ar": bench.cfg["MAX_RD_OUTSTANDING"], "aw": bench.cfg["MAX_WR_OUTSTANDING"]}
     values = [*range(max(maximum.values()) + 1), 255]
-    per_direction = 6 * max(maximum.values()) + 4  # enough to stay at the cap
 
     for r in range(-(-len(values) // n)):  # every value at least once per direction
         caps = {
@@ -175,7 +202,7 @@ async def reg_1_outstanding_cap(dut: Any) -> None:
                 submit(bench, rng, i, False, 0, size, k)
                 submit(bench, rng, i, True, 0, size, k)
 
-        await ClockCycles(dut.aclk, WINDOW // 2)
+        await ClockCycles(dut.aclk, window // 2)
         for i in range(n):  # the live status never shows more than the cap
             status = await bench.csr.read("mgr_status1", i)
             for ch, name in (("ar", "rd_outstanding"), ("aw", "wr_outstanding")):
@@ -183,7 +210,7 @@ async def reg_1_outstanding_cap(dut: Any) -> None:
                 assert shown <= min(caps[ch][i], maximum[ch]), (
                     f"manager {i}: MGR_STATUS1.{name.upper()} = {shown}, cap {caps[ch][i]}"
                 )
-        await ClockCycles(dut.aclk, WINDOW // 2)
+        await ClockCycles(dut.aclk, window // 2)
 
         report = []
         for ch in ("ar", "aw"):
@@ -197,7 +224,7 @@ async def reg_1_outstanding_cap(dut: Any) -> None:
                     continue
                 assert peak <= cap, f"{ch}[{i}]: {peak} open with cap {caps[ch][i]}"
                 assert peak == cap, f"{ch}[{i}]: cap {caps[ch][i]} never reached (peak {peak})"
-                assert held >= WINDOW // 4, f"{ch}[{i}]: only {held} cycles at cap {cap}"
+                assert held >= window // 4, f"{ch}[{i}]: only {held} cycles at cap {cap}"
         cocotb.log.info("round %d: %s", r, "; ".join(report))
 
         for i in range(n):  # back to the reset value: cap-0 traffic now drains
@@ -303,7 +330,7 @@ async def reg_2_token_bucket(dut: Any) -> None:
 
 # --- T-W-7 ---------------------------------------------------------------------
 
-WITHHOLD = 400  # cycles manager 0 holds its data back
+WITHHOLD = 400  # cycles manager 0 holds its data back, at least
 
 
 def gaps_inside_bursts(beats: list[WBeat]) -> int:
@@ -345,16 +372,24 @@ async def w_7_withheld_data(dut: Any) -> None:
                 await bench.csr.update("mgr_ctrl", i, wgate_en=0)
         hol[0] = 0
         beats.clear()
-        withheld = submit(bench, rng, 0, True, max_len, size, 0, w_delay=WITHHOLD)
+        if bench.cfg["TELEMETRY_EN"]:
+            await telemetry.take(dut, bench.csr, clear=True)  # this phase's interval
+        lengths = [(i, k, rng.randint(0, max_len)) for i in range(1, bench.n) for k in range(6)]
+        # Every beat of the others crosses the one downstream W channel, at
+        # most one per cycle, before manager 0 sends its own: hold its data
+        # back for twice their beats, which leaves room for address and
+        # response latency even with 16 managers.
+        withhold = max(WITHHOLD, 2 * sum(length + 1 for _, _, length in lengths))
+        withheld = submit(bench, rng, 0, True, max_len, size, 0, w_delay=withhold)
         await ClockCycles(dut.aclk, 20)  # manager 0's AW is first
-        others = [
-            submit(bench, rng, i, True, rng.randint(0, max_len), size, k)
-            for i in range(1, bench.n)
-            for k in range(6)
-        ]
+        others = [submit(bench, rng, i, True, length, size, k) for i, k, length in lengths]
         await bench.drain()
         last_other = max(txn.finished or 0 for txn in others)
         assert withheld.w_first is not None
+        if bench.cfg["TELEMETRY_EN"]:
+            # drain() took the snapshot that closes the phase's interval.
+            counted = (await telemetry.read_snapshot(bench.csr, bench.n)).w_hol_stall
+            assert counted == hol[0], f"W_HOL_STALL reads {counted}; the W mux waited {hol[0]}"
         cocotb.log.info(
             "gating %s: W mux waited %d cycles for data; others finished at %d, "
             "manager 0 sent its first beat at %d",
@@ -365,7 +400,7 @@ async def w_7_withheld_data(dut: Any) -> None:
             assert last_other < withheld.w_first, "others waited for manager 0's data"
             assert gaps_inside_bursts(beats) == 0, "idle cycles inside downstream W bursts"
         else:
-            assert hol[0] >= WITHHOLD // 2, f"only {hol[0]} cycles of W stall with gating off"
+            assert hol[0] >= withhold // 2, f"only {hol[0]} cycles of W stall with gating off"
             assert last_other > withheld.w_first, "the others did not wait behind manager 0"
 
 
@@ -386,8 +421,12 @@ async def iso_2_rready_held_low(dut: Any) -> None:
 
     held = Workload(bench, rng, Mix(reads=1.0, max_len=depth - 1))
     held_task = cocotb.start_soon(held.run(per_manager=count, managers=[0]))
-    others = Workload(bench, rng, Mix(reads=0.7, max_len=depth - 1))
-    await others.run(per_manager=120, managers=list(range(1, bench.n)))
+    # The others' traffic is the same on every configuration, about 360
+    # transactions of up to 32 beats, so that it fits in the hold however many
+    # managers share the downstream port. Only manager 0's bursts must fill
+    # its buffer.
+    others = Workload(bench, rng, Mix(reads=0.7, max_len=min(depth, 32) - 1))
+    await others.run(per_manager=-(-360 // (bench.n - 1)), managers=list(range(1, bench.n)))
     finished = bench.sampler.cycle
     assert finished < HOLD, f"the other managers needed {finished} cycles"
     assert bench.scoreboard.counts[0].r_bursts == 0, "manager 0 took R while holding RREADY"
@@ -584,7 +623,7 @@ def test_t_reg_2_token_bucket(config: str) -> None:
     top.run(MODULE, "reg_2_token_bucket", config)
 
 
-@pytest.mark.req("FR-12")
+@pytest.mark.req("FR-12", "FR-25")
 @pytest.mark.parametrize("config", top.configs())
 def test_t_w_7_withheld_data(config: str) -> None:
     top.run(MODULE, "w_7_withheld_data", config)
@@ -597,7 +636,9 @@ def test_t_iso_2_rready_held_low(config: str) -> None:
 
 
 @pytest.mark.req("FR-19")
-@pytest.mark.parametrize("config", buffered_configs())
+# Not on CFG-MAX: its 256-beat read buffer holds the longest AXI burst, so no
+# read can be oversized there.
+@pytest.mark.parametrize("config", top.configs(("CFG-DEF", "CFG-NPOT")))
 def test_t_iso_3_oversized_slow_manager(config: str) -> None:
     top.run(MODULE, "iso_3_oversized_slow_manager", config)
 

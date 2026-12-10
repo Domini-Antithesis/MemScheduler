@@ -1,0 +1,46 @@
+# Copyright (c) 2026 The MemScheduler authors
+#
+# P7: one manager sends each write's data 200 cycles after its
+# address; the others are normal.
+
+id = "P7"
+title = "Late write data"
+question = "Does gating prevent W head-of-line blocking?"
+metric = "W_HOL_STALL; the other managers' write latency, gating on against off"
+config = "CFG-DEF"
+warmup = 10000
+window = 200000
+seeds = [1, 2, 3, 4, 5]
+
+[downstream]
+name = "dram-like"
+queue_depth = 16
+service_rate = 0.75
+base_latency = 30
+write_ack_latency = 10
+rw_turnaround = 8
+batch_beats = 64
+blackout_period = 1560
+blackout_length = 70
+reorder_window = 1
+
+[defaults]
+reads = 0.5
+lengths = [3, 15]
+open = 8
+arrival = "saturate"
+ids = [0, 1, 2, 3]
+
+[[manager]]  # late data: writes only, two open
+reads = 0.0
+open = 2
+w_delay = 200
+
+[[variant]]
+name = "B1"
+base = "B1"
+
+[[variant]]
+name = "B1 gating off"
+base = "B1"
+wgate = [false, false, false, false]

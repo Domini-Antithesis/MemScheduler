@@ -3,7 +3,10 @@
 # The run manifest (NFR-11): every pytest session writes
 # build/reports/run-manifest.json with the commit and whether the tree was
 # dirty, the arguments, the regression seed, the tool versions and each
-# test's outcome. A test's node ID names its configuration and any seed of
+# test's outcome. A session whose JUnit results go elsewhere than pytest.xml
+# (make coverage, make waves) writes <results name>-manifest.json beside them
+# instead, so that it never replaces the record of a make check or make test.
+# A test's node ID names its configuration and any seed of
 # its own, so the manifest is enough to rerun any test exactly. It records
 # nothing about the machine or the user.
 
@@ -22,8 +25,8 @@ from typing import Any
 
 from verif.tb import runner
 
-MANIFEST = runner.ROOT / "build" / "reports" / "run-manifest.json"
-PACKAGES = ("pytest", "pytest-xdist", "cocotb", "cocotbext-axi", "hypothesis")
+REPORTS = runner.ROOT / "build" / "reports"
+PACKAGES = ("pytest", "pytest-xdist", "cocotb", "cocotbext-axi")
 
 _outcomes: dict[str, str] = {}
 
@@ -58,6 +61,15 @@ def pytest_runtest_logreport(report: Any) -> None:
         _outcomes[report.nodeid] = report.outcome
 
 
+def manifest_path(config: Any) -> Path:
+    """run-manifest.json, or <results name>-manifest.json for a session whose
+    JUnit results are not build/reports/pytest.xml."""
+    xmlpath = getattr(config.option, "xmlpath", None)
+    if xmlpath and Path(xmlpath).name != "pytest.xml":
+        return REPORTS / f"{Path(xmlpath).stem}-manifest.json"
+    return REPORTS / "run-manifest.json"
+
+
 def pytest_sessionfinish(session: Any, exitstatus: int) -> None:
     if _is_worker(session.config) or session.config.option.collectonly:
         return
@@ -66,6 +78,7 @@ def pytest_sessionfinish(session: Any, exitstatus: int) -> None:
     manifest = {
         "finished": datetime.now(UTC).isoformat(timespec="seconds"),
         "arguments": sys.argv[1:],
+        "junit": getattr(session.config.option, "xmlpath", None),
         "commit": _command("git", "rev-parse", "HEAD"),
         "dirty": None if status is None else bool(status),
         "regression_seed": runner.regression_seed(),
@@ -81,5 +94,6 @@ def pytest_sessionfinish(session: Any, exitstatus: int) -> None:
         },
         "tests": dict(sorted(_outcomes.items())),
     }
-    MANIFEST.parent.mkdir(parents=True, exist_ok=True)
-    MANIFEST.write_text(json.dumps(manifest, indent=1) + "\n", encoding="utf-8")
+    path = manifest_path(session.config)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(manifest, indent=1) + "\n", encoding="utf-8")

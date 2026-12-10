@@ -154,7 +154,7 @@ def test_nfr_5_fairness_bound_million(unit: int) -> None:
     assert stats["spells"] > 500 and stats["clamps"] > 0, stats
 
 
-# --- Directed cases -------------------------------------------------------------
+# --- Directed cases -----------------------------------------------------------
 
 
 def serve(
