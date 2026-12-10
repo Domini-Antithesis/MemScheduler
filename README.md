@@ -43,7 +43,6 @@ The repository also contains:
 16. [Engineering practices](#16-engineering-practices)
 17. [Dependencies and third-party tools](#17-dependencies-and-third-party-tools)
 18. [Known limitations](#18-known-limitations)
-19. [Copyright](#19-copyright)
 
 ---
 
@@ -1149,11 +1148,3 @@ Further transitive Python packages are listed, with versions and hashes, in `req
 - **No percentiles in hardware.** Telemetry gives exact means and stall breakdowns, not distributions. A telemetry read can wait for up to one counter sweep after a command.
 - **Largest configuration.** CFG-MAX does not fit the LFE5U-85F.
 - **Verified in simulation and formal only.** The design has not yet run on an FPGA board.
-
----
-
-## 19. Copyright
-
-Copyright © 2026 The MemScheduler authors. All rights reserved.
-
-No licence is granted. The source code is published for reference. You may not use, copy, modify or distribute it without prior written permission from the copyright holder.
